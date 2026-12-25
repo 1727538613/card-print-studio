@@ -83,7 +83,7 @@ try {
     const { context, page, consoleErrors, pageErrors, requests } = await newPage(vp);
     await open(page);
     assert.equal(await page.title(), "卡图打印助手 · 把卡图排成 A4 打印稿");
-    assert.equal(await page.locator("h1").innerText(), "选好图，直接出打印稿。");
+    assert.equal(await page.locator("h1").innerText(), "卡图打印稿");
     assert.equal(await page.locator('meta[name="author"]').getAttribute("content"), "at");
     assert.equal(await page.locator(".brand-maker").innerText(), "by at");
     assert.match(await page.locator(".site-footer").innerText(), /网站制作者：at/);

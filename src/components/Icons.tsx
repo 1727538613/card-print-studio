@@ -101,12 +101,3 @@ export function IconRefresh(props: IconProps) {
     </Icon>
   );
 }
-
-export function IconSpark(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M12 3.5 13.8 9l5.5 1.8-5.5 1.8L12 18l-1.8-5.4-5.5-1.8L10.2 9 12 3.5Z" />
-      <path d="M19 16.5v3M17.5 18h3" />
-    </Icon>
-  );
-}

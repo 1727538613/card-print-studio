@@ -17,7 +17,6 @@ import {
   IconPlus,
   IconRefresh,
   IconShield,
-  IconSpark,
   IconUpload,
   IconX,
 } from "./components/Icons";
@@ -127,11 +126,8 @@ function TermsDialog({ open, onClose }: { open: boolean; onClose: () => void }) 
     >
       <section className="terms-dialog" role="dialog" aria-modal="true" aria-labelledby="terms-title">
         <div className="terms-top">
-          <div className="terms-icon"><IconShield size={26} /></div>
-          <div>
-            <p className="eyebrow tiny">使用前请看一眼</p>
-            <h2 id="terms-title">使用提示</h2>
-          </div>
+          <div className="terms-icon"><IconShield size={22} /></div>
+          <h2 id="terms-title">使用提示</h2>
           <button type="button" className="icon-button modal-close" onClick={onClose} aria-label="关闭使用提示">
             <IconX size={20} />
           </button>
@@ -469,7 +465,6 @@ function App() {
 
   return (
     <div className="app">
-      <div className="paper-grain" aria-hidden="true" />
       <header className="site-header">
         <a className="brand" href="./" aria-label="卡图打印助手首页">
           <span className="brand-mark">
@@ -487,11 +482,8 @@ function App() {
 
       <main>
         <section className="workbench-intro" aria-labelledby="page-title">
-          <div className="workbench-title">
-            <p className="eyebrow"><span className="eyebrow-line" />选图 · 排版 · 打印</p>
-            <h1 id="page-title">选好图，<span>直接出打印稿。</span></h1>
-          </div>
-          <p className="workbench-lead">已是整张卡图，直接入版；官方宣传图或竖版截图里的完整卡片，自动裁出卡面，一次得到 Word 与 PDF。</p>
+          <h1 id="page-title">卡图打印稿</h1>
+          <p className="workbench-lead">整卡直接排版；官方宣传图和竖版截图自动找卡。</p>
         </section>
 
         <div className="studio">
@@ -518,10 +510,6 @@ function App() {
               }}
               onDrop={handleDrop}
             >
-              <span className="crop-corner corner-tl" aria-hidden="true" />
-              <span className="crop-corner corner-tr" aria-hidden="true" />
-              <span className="crop-corner corner-bl" aria-hidden="true" />
-              <span className="crop-corner corner-br" aria-hidden="true" />
               <button
                 type="button"
                 className="dropzone-button"
@@ -529,20 +517,18 @@ function App() {
                 disabled={isProcessing || isReadingFiles}
                 aria-describedby="upload-rules"
               >
-                <span className="upload-art" aria-hidden="true">
-                  <span className="ghost-card ghost-back" />
-                  <span className="ghost-card ghost-front"><IconUpload size={28} /></span>
-                </span>
+                <span className="upload-art" aria-hidden="true"><IconUpload size={24} /></span>
                 <span className="upload-copy">
-                  <strong>{isReadingFiles ? "正在查看图片…" : rows.length > 0 ? "继续添加图片" : "点这里选卡图"}</strong>
-                  <span>{rows.length > 0 ? "可以继续多选，也可以把图片拖进来" : "一次可多选，也可以把图片拖到这里"}</span>
+                  <strong>{isReadingFiles ? "正在查看图片…" : rows.length > 0 ? "继续添加图片" : "添加卡图"}</strong>
+                  <span>{rows.length > 0 ? "可多选，也可以拖入图片" : "点击选择，或把图片拖到这里"}</span>
                 </span>
-                {rows.length === 0 && <span className="upload-cta">选择图片 <IconArrowRight size={17} /></span>}
+                {rows.length === 0 && <span className="upload-cta">选择图片</span>}
               </button>
               <p id="upload-rules" className="upload-rules">
                 <span>JPG · PNG · WebP</span>
                 <span>最多 {LIMITS.maxFiles} 张</span>
                 <span>单张 ≤ {formatBytes(LIMITS.maxFileBytes)}</span>
+                <span>整批 ≤ {formatBytes(LIMITS.maxBatchBytes)}</span>
                 <span>只在本机处理，不上传</span>
               </p>
             </div>
@@ -576,7 +562,7 @@ function App() {
                 <div className="tray-head">
                   <div>
                     <h2 id="tray-title">已选卡图 <span className="count-badge">{rows.length}</span></h2>
-                    <p>按选择顺序排版，同一张图重复印在相邻位置。</p>
+                    <p>按此顺序排版，每款连续重复。</p>
                   </div>
                   <button type="button" className="text-button" onClick={resetAll} disabled={isProcessing}>
                     <IconRefresh size={15} /> 全部清空
@@ -606,8 +592,7 @@ function App() {
                         <div className="file-subline">
                           <span className={`status-pill pill-${row.status}`}>
                             {row.status === "processing" && <span className="spinner tiny-spinner" aria-hidden="true" />}
-                            {row.status === "ready" && <IconCheck size={13} />}
-                            {row.status === "cropped" && <IconSpark size={13} />}
+                            {(row.status === "ready" || row.status === "cropped") && <IconCheck size={13} />}
                             {row.status === "failed" && <IconAlert size={13} />}
                             {STATUS_LABEL[row.status]}
                           </span>
@@ -626,9 +611,8 @@ function App() {
 
             <section className="settings" aria-labelledby="copies-title">
               <div className="settings-copy">
-                <p className="section-kicker">打印设置</p>
-                <h2 id="copies-title">每款印几份？</h2>
-                <p>这一批所有卡图使用同一个份数，页数自动往下加。</p>
+                <h2 id="copies-title">每款份数</h2>
+                <p>整批统一份数，自动分页。</p>
               </div>
               <div className="stepper" role="group" aria-label="每款份数">
                 <button
@@ -673,7 +657,7 @@ function App() {
               onClick={() => void handleGenerate()}
               disabled={isProcessing || rows.length === 0 || !agreed}
             >
-              {isProcessing ? <span className="spinner light-spinner" aria-hidden="true" /> : outputs ? <IconRefresh size={20} /> : <IconSpark size={21} />}
+              {isProcessing && <span className="spinner light-spinner" aria-hidden="true" />}
               <span>
                 {isProcessing
                   ? progress?.phase === "images"
@@ -682,28 +666,24 @@ function App() {
                       ? "正在排版 Word…"
                       : "正在绘制 PDF…"
                   : outputs
-                    ? "按当前设置重新生成"
-                    : "开始生成打印稿"}
+                    ? "重新生成"
+                    : "生成打印稿"}
               </span>
-              {!isProcessing && <IconArrowRight size={21} className="generate-arrow" />}
             </button>
-            <p className="under-button">
-              {rows.length === 0
-                ? "先选图片，再勾选确认并生成。"
-                : !agreed
+            {rows.length > 0 && (
+              <p className="under-button">
+                {!agreed
                   ? "勾选上方确认后即可生成。"
                   : outputs
-                    ? `此设置已排好 ${outputs.pages} 页；增删图片或改份数后需重新生成。`
+                    ? `已排好 ${outputs.pages} 页；增删图片或改份数后需重新生成。`
                     : `当前 ${validRows.length} 款 × ${copies} 份 = ${validRows.length * copies} 张，将排成 ${Math.max(previewLayout.length, 0)} 页。`}
-            </p>
+              </p>
+            )}
           </section>
 
           <aside className="inspector" ref={inspectorRef} aria-label="印前检查与下载">
             <div className="inspector-head">
-              <div className="inspector-title">
-                <span className="live-dot" />
-                <span>印前检查</span>
-              </div>
+              <div className="inspector-title">印前检查</div>
               <span className="local-chip"><IconShield size={14} /> 仅本机</span>
             </div>
 
@@ -782,7 +762,7 @@ function App() {
               {previewLayout.length === 1 && <span>第 1 / 1 页</span>}
             </div>
 
-            {!(compactLayout && outputs) && (
+            {!(compactLayout && outputs) && (outputs || progress || operationError || runComplete) && (
             <div className="output-area">
               {outputs ? (
                 <OutputPanel outputs={outputs} failedCount={failedCount} onDownload={downloadFile} />
@@ -801,44 +781,17 @@ function App() {
                   <IconAlert size={22} />
                   <div><strong>没有可排版的卡图</strong><p>请按红色提示换一张清晰的官方宣传图或竖版截图，或先裁好再上传。</p></div>
                 </div>
-              ) : rows.length === 0 ? (
-                <div className="inspector-help">
-                  <div className="help-icon"><IconSpark size={20} /></div>
-                  <div>
-                    <strong>两个文件，一次准备好</strong>
-                    <p>Word 可以继续编辑，PDF 可以直接按 A4 打印。生成后可在这里分别下载。</p>
-                  </div>
-                </div>
-              ) : (
-                <div className="inspector-help">
-                  <div className="help-icon"><IconCheck size={20} /></div>
-                  <div>
-                    <strong>下一步：生成打印稿</strong>
-                    <p>先看上面的第一页预览。点左侧“开始生成打印稿”，Word 和 PDF 会一起准备好。</p>
-                  </div>
-                </div>
-              )}
+              ) : null}
             </div>
             )}
           </aside>
         </div>
 
-        <section className="how-it-works" aria-label="使用说明摘要">
-          <div className="how-head">
-            <p className="eyebrow tiny"><span className="eyebrow-line" />一分钟明白</p>
-            <h2>图片进，打印稿出。</h2>
-          </div>
-          <div className="how-grid">
-            <div className="how-step"><span>01</span><div><strong>直接选图</strong><p>成卡按原样用；宣传图和竖版截图里的单张卡自动裁出来。拿不准的标红，不拿错图凑数。</p></div></div>
-            <div className="how-step"><span>02</span><div><strong>只设一个份数</strong><p>默认每款 4 份，1–9 份随你。每页 9 格，装不下就自动加页。</p></div></div>
-            <div className="how-step"><span>03</span><div><strong>保存，去打印</strong><p>拿到 A4、63×88 mm 卡位的 Word 与 PDF，选“实际大小”打印。</p></div></div>
-          </div>
-        </section>
       </main>
 
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.2 本地版</span>
-        <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>为方便打印而做，只为个人合法使用。</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.2</span>
+        <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>仅作个人合法打印</span>
       </footer>
 
       <TermsDialog open={showTerms} onClose={() => setShowTerms(false)} />
