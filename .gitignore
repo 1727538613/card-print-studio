@@ -4,6 +4,7 @@ dist/
 playwright-report/
 test-results/
 artifacts/
+.netlify/
 .private-samples/
 .env
 .env.*

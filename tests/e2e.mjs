@@ -22,7 +22,8 @@ const actualPromo = path.resolve(cwd, "..", "素材", "84b8345fdac79bb0892a3f7c1
 const hasActualPromo = existsSync(actualPromo);
 await mkdir(artifacts, { recursive: true });
 const browser = await chromium.launch({ executablePath, headless: true });
-const report = { baseUrl, browser: await browser.version(), hasActualPromo, scenarios: {} };
+const publicGatePassword = process.env.E2E_SITE_PASSWORD;
+const report = { baseUrl, browser: await browser.version(), hasActualPromo, passwordGate: Boolean(publicGatePassword), scenarios: {} };
 
 async function newPage(viewport) {
   const context = await browser.newContext({ viewport, locale: "zh-CN", acceptDownloads: true, deviceScaleFactor: 1 });
@@ -30,14 +31,33 @@ async function newPage(viewport) {
   const consoleErrors = [];
   const pageErrors = [];
   const requests = [];
-  page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    // A temporary Netlify password gate answers the initial page request with
+    // HTTP 401 before the visitor enters the shared password. That gate log is
+    // expected only when a gate password was explicitly supplied for this run.
+    if (publicGatePassword && message.text().includes("status of 401")) return;
+    consoleErrors.push(message.text());
+  });
   page.on("pageerror", (error) => pageErrors.push(String(error)));
   page.on("request", (request) => requests.push({ method: request.method(), url: request.url(), type: request.resourceType() }));
   return { context, page, consoleErrors, pageErrors, requests };
 }
 
 async function open(page) {
-  await page.goto(baseUrl, { waitUntil: "networkidle" });
+  await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: 90_000 });
+  // Optional password gate for temporary no-account preview hosts. The
+  // password is supplied only through the environment, never in the repo.
+  const gate = page.locator('input[name="password"]');
+  if (await gate.isVisible().catch(() => false)) {
+    const password = process.env.E2E_SITE_PASSWORD;
+    if (!password) throw new Error("This preview host asks for a password; set E2E_SITE_PASSWORD.");
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 90_000 }),
+      gate.fill(password).then(() => gate.press("Enter")),
+    ]);
+  }
+  await page.waitForLoadState("networkidle", { timeout: 90_000 });
   await page.waitForTimeout(1050);
 }
 

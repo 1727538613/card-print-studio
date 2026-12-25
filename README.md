@@ -75,6 +75,7 @@ python tests/validate_exports.py artifacts/e2e
 ```
 
 - `tests/e2e.mjs` 默认找 Windows 的 Chrome 路径；其他位置／系统设置 `CHROME_PATH`，其他地址设置 `E2E_URL`。
+- 如果临时预览托管带访问密码门（如 Netlify 匿名部署），用环境变量 `E2E_SITE_PASSWORD` 传入密码，测试会先过密码门再跑同一套验收；不要把密码写进源码或报告。
 - 端到端会下载实际生成文件到 `artifacts/e2e/`。`validate_exports.py` 需要 Pillow、lxml、pypdf（本任务环境自带）。它同时解析 Word DrawingML 与 PDF `cm/Do` 矩阵，逐页逐格核对实际导出坐标、像素比例、唯一图片复用、页数。
 - 私有真实宣传图不在公开仓库中；`tests/e2e.mjs` 如找不到它，会自动只用仓库里的自制合成宣传图继续跑。`artifacts/` 全目录被 `.gitignore` 排除，里面的下载样本和截图不要提交公开仓库。
 - `tests/fixtures/` 里的全部示例卡图、海报和版式都是本项目用合成图形生成的假卡，不是任何游戏的真实卡牌或官方海报。
@@ -119,6 +120,8 @@ git push -u origin main
 ```
 
 推送时 GitHub 可能弹出浏览器登录或要求 Personal Access Token，按官方界面提示完成即可；不要把 token 写入源码、README 或提交。
+
+临时演示：Netlify 官方 CLI 支持无账号匿名部署（`netlify deploy --prod --allow-anonymous --dir dist --no-build`），会生成带访问密码的临时 HTTPS 地址；未在约一小时内认领会被移除。它只适合临时演示，不应作为长期公开地址。认领链接／访问密码属于临时凭据，只放本机私有记录，不提交仓库。
 
 **中国大陆可达性**：纯静态文件本身没有地域依赖，但 GitHub Pages 的 `github.io` 在大陆的访问速度／可用性没有官方 SLA 保证；本机环境也无法替你的运营商实测。如果目标手机网络打不开，同一个 `dist/` 可以原样换到其它免费海外静态托管；正式追求大陆稳定访问时，再评估域名、备案或境内加速，不在本次零成本范围。
 
