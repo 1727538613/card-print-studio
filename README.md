@@ -4,7 +4,9 @@
 
 页面口号是「选好图，直接出打印稿」。
 
-公网试用地址：<https://glittering-vacherin-904db7.netlify.app/>
+- 公网主站（Netlify）：<https://glittering-vacherin-904db7.netlify.app/>
+- 源码仓库（GitHub）：<https://github.com/1727538613/card-print-studio>
+- GitHub Pages 镜像：<https://1727538613.github.io/card-print-studio/>
 
 ## 现在能用什么
 
