@@ -10,9 +10,13 @@ import type { InputFormat } from "./spec";
  *
  * The second recognizer does not use per-image coordinates. It measures
  * coherent colour transitions along the four edges of the normalized reveal
- * layout, after checking the poster's aspect ratio. A photo or unrelated
- * screenshot that merely happens to have a similar shape fails those checks
- * and is rejected. We prefer a visible rejection over a plausible bad crop.
+ * layout, after checking the poster's aspect ratio. Each side searches a tiny
+ * tolerance band around its expected position: pale borders on white/yellow
+ * cards have a weak outer step, and saving through a phone or messaging app
+ * can spread that step over a neighbouring pixel after non-integer resizing.
+ * A photo or unrelated screenshot that merely happens to have a similar shape
+ * fails those checks and is rejected. We prefer a visible rejection over a
+ * plausible bad crop.
  */
 
 export interface RgbaImage {
@@ -175,11 +179,31 @@ export function detectCardCrop(image: RgbaImage): DetectResult {
     return { mean: sum / count, magnitude: Math.abs(sum) / count, coherence: abs === 0 ? 0 : Math.abs(sum) / abs };
   }
 
+  // At the 1280-pixel reference width the real silhouette of some pale-bordered
+  // cards sits up to three pixels inside the normalized nominal edge. Keep a
+  // resolution-proportional tolerance, and prefer the closest-to-nominal
+  // position on ties. The returned crop box stays the validated template box.
+  const searchRadius = Math.max(3, Math.round(width / 400));
+  function bestBoundaryAt(sample: (offset: number) => SideStats): SideStats {
+    let best = sample(0);
+    let bestQuality = best.magnitude * best.coherence;
+    for (let distance = 1; distance <= searchRadius; distance += 1) {
+      for (const offset of [-distance, distance]) {
+        const candidate = sample(offset);
+        const quality = candidate.magnitude * candidate.coherence;
+        if (quality > bestQuality + 1e-9) {
+          best = candidate;
+          bestQuality = quality;
+        }
+      }
+    }
+    return best;
+  }
   const sides = [
-    verticalBoundary(x0, x0 - 1),
-    verticalBoundary(x0 + bw - 1, x0 + bw),
-    horizontalBoundary(y0, y0 - 1),
-    horizontalBoundary(y0 + bh - 1, y0 + bh),
+    bestBoundaryAt((offset) => verticalBoundary(x0 + offset, x0 + offset - 1)),
+    bestBoundaryAt((offset) => verticalBoundary(x0 + bw - 1 + offset, x0 + bw + offset)),
+    bestBoundaryAt((offset) => horizontalBoundary(y0 + offset, y0 + offset - 1)),
+    bestBoundaryAt((offset) => horizontalBoundary(y0 + bh - 1 + offset, y0 + bh + offset)),
   ];
   const confidence = Math.pow(
     sides.reduce((product, side) => product * Math.max(side.magnitude, 1e-6), 1),

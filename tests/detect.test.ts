@@ -8,12 +8,16 @@ import {
   type RgbaImage,
 } from "../src/lib/detect";
 
-function syntheticPromo(width = 800, height = 640): RgbaImage {
+function syntheticPromo(width = 800, height = 640, silhouetteExpand = 0): RgbaImage {
   const rgba = new Uint8ClampedArray(width * height * 4);
   const box = templateCropBox(width, height);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      const inside = x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
+      const inside =
+        x >= box.x - silhouetteExpand &&
+        x < box.x + box.width + silhouetteExpand &&
+        y >= box.y - silhouetteExpand &&
+        y < box.y + box.height + silhouetteExpand;
       // Bright halo outside, dark card border inside: coherent steps on all sides.
       const value = inside ? 28 : 222;
       const offset = (y * width + x) * 4;
@@ -26,9 +30,9 @@ function syntheticPromo(width = 800, height = 640): RgbaImage {
   return { width, height, data: rgba };
 }
 
-function noise(width: number, height: number): RgbaImage {
+function noise(width: number, height: number, seed = 123456789): RgbaImage {
   const rgba = new Uint8ClampedArray(width * height * 4);
-  let state = 123456789;
+  let state = seed;
   for (let i = 0; i < rgba.length; i += 4) {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     rgba[i] = state & 255;
@@ -96,11 +100,31 @@ describe("official promo automatic crop", () => {
     (blank.data as Uint8ClampedArray).fill(180);
     expect(detectCardCrop(blank)).toEqual({ ok: false, code: "no-confident-card" });
     expect(detectCardCrop(noise(800, 640))).toEqual({ ok: false, code: "no-confident-card" });
+    for (let seed = 1; seed <= 12; seed += 1) {
+      expect(detectCardCrop(noise(800, 640, seed)), `random noise seed ${seed}`).toEqual({ ok: false, code: "no-confident-card" });
+    }
     expect(detectCardCrop(syntheticPromo(640, 800))).toEqual({ ok: false, code: "not-landscape" });
     expect(detectCardCrop(syntheticPromo(800, 500))).toEqual({ ok: false, code: "unsupported-aspect" });
   });
 
   it("rejects tiny inputs before attempting a low-confidence crop", () => {
     expect(detectCardCrop(syntheticPromo(320, 256))).toEqual({ ok: false, code: "no-confident-card" });
+  });
+
+  it("recognizes the same silhouette after resampling or halo spread shifts an edge by a few pixels", () => {
+    // Regression for phone/messaging-size copies: a non-integer downscale can
+    // move a weak pale border by 2–3 px from the rounded nominal location.
+    for (const [width, height] of [[1080, 864], [1200, 960], [960, 768], [720, 576], [640, 512]]) {
+      for (const expand of [1, 2, 3]) {
+        const result = detectCardCrop(syntheticPromo(width, height, expand));
+        expect(result.ok, `${width}×${height}, shifted ${expand}px`).toBe(true);
+        if (result.ok) expect(result.box).toEqual(templateCropBox(width, height));
+      }
+    }
+  });
+
+  it("keeps the tolerance narrow and still rejects a boundary far from the official layout", () => {
+    // A rectangle far from the normalized official silhouette must not match.
+    expect(detectCardCrop(syntheticPromo(1080, 864, 8))).toEqual({ ok: false, code: "no-confident-card" });
   });
 });
