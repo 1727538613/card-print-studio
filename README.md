@@ -4,6 +4,7 @@
 
 页面口号是「选好图，直接出打印稿」。
 
+- **网站制作者：at**（页头署名 `by at`，页脚明确标注；站点标志由 at 提供）
 - 公网主站（Netlify）：<https://glittering-vacherin-904db7.netlify.app/>
 - 源码仓库（GitHub）：<https://github.com/1727538613/card-print-studio>
 - GitHub Pages 镜像：<https://1727538613.github.io/card-print-studio/>

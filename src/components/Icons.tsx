@@ -22,17 +22,6 @@ function Icon({ size = 24, children, ...props }: IconProps & { children: React.R
   );
 }
 
-export function IconBrand({ size = 32, ...props }: IconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true" {...props}>
-      <rect x="8" y="5" width="20" height="26" rx="3.5" fill="currentColor" />
-      <path d="M4 10V7a3 3 0 0 1 3-3h3M26 4h3a3 3 0 0 1 3 3v3M32 26v3a3 3 0 0 1-3 3h-3M10 32H7a3 3 0 0 1-3-3v-3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-      <rect x="12.5" y="10" width="11" height="16" rx="1.6" fill="var(--paper, #f3efe5)" />
-      <path d="M15.5 22h5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 export function IconUpload(props: IconProps) {
   return (
     <Icon {...props}>

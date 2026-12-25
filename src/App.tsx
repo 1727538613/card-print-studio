@@ -10,7 +10,6 @@ import {
   IconAlert,
   IconArrowLeft,
   IconArrowRight,
-  IconBrand,
   IconCheck,
   IconDoc,
   IconDownload,
@@ -473,8 +472,11 @@ function App() {
       <div className="paper-grain" aria-hidden="true" />
       <header className="site-header">
         <a className="brand" href="./" aria-label="卡图打印助手首页">
-          <span className="brand-mark"><IconBrand size={32} /></span>
+          <span className="brand-mark">
+            <img src="./brand/at-logo.jpg" alt="" width="36" height="36" draggable={false} />
+          </span>
           <span className="brand-name">卡图打印助手</span>
+          <span className="brand-maker">by at</span>
           <span className="brand-version">A4 · 本地版</span>
         </a>
         <button type="button" className="header-link" onClick={() => setShowTerms(true)}>
@@ -836,7 +838,7 @@ function App() {
 
       <footer className="site-footer">
         <span>卡图打印助手 <span className="dot">·</span> v0.2 本地版</span>
-        <span>为方便打印而做，只为个人合法使用。</span>
+        <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>为方便打印而做，只为个人合法使用。</span>
       </footer>
 
       <TermsDialog open={showTerms} onClose={() => setShowTerms(false)} />
