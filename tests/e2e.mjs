@@ -275,6 +275,44 @@ try {
     console.log("PASS scenario 3 copies 1–9", report.scenarios.copiesBounds);
     await context.close();
   }
+
+  // ── Scenario 4: one complete card at an arbitrary place in a portrait screenshot ──
+  {
+    const vp = { width: 390, height: 844 };
+    const { context, page, consoleErrors, pageErrors, requests } = await newPage(vp);
+    await open(page);
+    const baseline = requests.filter((r) => r.url.startsWith("http")).length;
+    await page.locator("#card-files").setInputFiles([fixture("portrait-demo.png")]);
+    await page.locator(".file-row").waitFor();
+    assert.match(await page.locator(".file-row").innerText(), /待生成/);
+    await page.locator(".check-label").click();
+    await page.locator(".generate-button").click();
+    await page.locator(".outputs").waitFor({ state: "visible", timeout: 90_000 });
+    await page.waitForTimeout(500);
+    const row = await page.locator(".file-row").innerText();
+    assert.match(row, /已裁出卡面/);
+    assert.match(row, /286×404 px/);
+    assert.match(await page.locator(".success-line").innerText(), /1 款 × 4 份 · 共 4 张 · 1 页/);
+    assert.equal(await page.locator(".sheet-cell.is-filled").count(), 4);
+    assert.deepEqual(
+      requests.filter((r) => r.url.startsWith("http")).slice(baseline),
+      [],
+      "portrait screenshot detection and export must stay local",
+    );
+    await page.screenshot({ path: path.join(artifacts, "mobile-portrait-screenshot.png"), fullPage: true });
+    const docx = await saveDownload(page, "下载 Word", "portrait-screenshot.docx");
+    const pdf = await saveDownload(page, "下载 PDF", "portrait-screenshot.pdf");
+    assert.match(docx.suggestedFilename, /^卡图打印_A4_1款x4份_1页\.docx$/);
+    assert.match(pdf.suggestedFilename, /^卡图打印_A4_1款x4份_1页\.pdf$/);
+    await expectNoPageErrors("portrait screenshot", { consoleErrors, pageErrors });
+    report.scenarios.portraitScreenshot = {
+      viewport: vp, inputSize: "480×820", foundBox: "70,188,286×404", croppedTo: "286×404",
+      exported: { designs: 1, copies: 4, placements: 4, pages: 1 },
+      downloads: [docx.suggestedFilename, pdf.suggestedFilename], networkRequestsAfterLoad: 0, consoleErrors, pageErrors,
+    };
+    console.log("PASS scenario 4 portrait screenshot", report.scenarios.portraitScreenshot);
+    await context.close();
+  }
 } finally {
   await browser.close();
   await writeFile(path.join(artifacts, "report.json"), JSON.stringify(report, null, 2), "utf8");

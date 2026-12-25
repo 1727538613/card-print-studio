@@ -1,0 +1,154 @@
+import { describe, expect, it } from "vitest";
+import { detectCardCrop, type CropBox, type RgbaImage } from "../src/lib/detect";
+import { findPortraitScreenshotCard } from "../src/lib/portrait-detect";
+
+type Palette = "dark-card-on-pastel" | "bright-card-on-purple";
+
+function setPixel(rgba: Uint8ClampedArray, width: number, x: number, y: number, r: number, g: number, b: number): void {
+  const offset = (y * width + x) * 4;
+  rgba[offset] = r;
+  rgba[offset + 1] = g;
+  rgba[offset + 2] = b;
+  rgba[offset + 3] = 255;
+}
+
+/**
+ * Synthetic portrait screenshot: a textured pastel / dark gradient background
+ * and one complete, richly patterned upright card at the requested position.
+ * Every pixel here is generated in code; no real card artwork is stored.
+ */
+function syntheticScreenshot(
+  width: number,
+  height: number,
+  boxes: ReadonlyArray<CropBox>,
+  palette: Palette = "dark-card-on-pastel",
+): RgbaImage {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const wave = Math.round(10 * Math.sin((x + y * 0.45) * 0.045));
+      let r: number;
+      let g: number;
+      let b: number;
+      if (palette === "dark-card-on-pastel") {
+        r = 158 + Math.round((y / height) * 24) + wave;
+        g = 207 + Math.round((x / width) * 14) + wave;
+        b = 233 + Math.round((y / height) * 10);
+      } else {
+        r = 63 + Math.round((y / height) * 35) + wave;
+        g = 45 + Math.round((x / width) * 16);
+        b = 92 + Math.round((y / height) * 48) + wave;
+      }
+      setPixel(rgba, width, x, y, r, g, b);
+    }
+  }
+  for (const box of boxes) {
+    for (let y = Math.max(0, box.y); y < Math.min(height, box.y + box.height); y += 1) {
+      for (let x = Math.max(0, box.x); x < Math.min(width, box.x + box.width); x += 1) {
+        const localX = x - box.x;
+        const localY = y - box.y;
+        const onCard = x >= box.x && y >= box.y && x < box.x + box.width && y < box.y + box.height;
+        if (!onCard) continue;
+        const border = localX < 7 || localY < 7 || localX >= box.width - 7 || localY >= box.height - 7;
+        const cell = (Math.floor(localX / 11) + Math.floor(localY / 13)) % 2;
+        if (palette === "dark-card-on-pastel") {
+          if (border) setPixel(rgba, width, x, y, 38, 24, 47);
+          else if (cell === 0) setPixel(rgba, width, x, y, 92 + (localX % 29), 35 + (localY % 41), 67);
+          else setPixel(rgba, width, x, y, 27 + (localX % 23), 88 + (localY % 37), 103);
+        } else {
+          if (border) setPixel(rgba, width, x, y, 248, 218, 92);
+          else if (cell === 0) setPixel(rgba, width, x, y, 233, 223, 179 - (localY % 35));
+          else setPixel(rgba, width, x, y, 140 + (localX % 31), 165 + (localY % 27), 190);
+        }
+      }
+    }
+  }
+  return { width, height, data: rgba };
+}
+
+describe("portrait screenshot card finder", () => {
+  it("finds a card at arbitrary positions instead of using a fixed template", () => {
+    const cases = [
+      { width: 480, height: 900, box: { x: 24, y: 130, width: 280, height: 400 } },
+      { width: 420, height: 760, box: { x: 144, y: 360, width: 260, height: 380 } },
+      { width: 540, height: 800, box: { x: 510 - 286, y: 42, width: 286, height: 410 } },
+    ];
+    for (const { width, height, box } of cases) {
+      const image = syntheticScreenshot(width, height, [box]);
+      const found = findPortraitScreenshotCard(image);
+      expect(found, `card at ${box.x},${box.y}`).not.toBeNull();
+      expect(found?.box).toEqual(box);
+      const detected = detectCardCrop(image);
+      expect(detected.ok).toBe(true);
+      if (detected.ok) {
+        expect(detected.kind).toBe("portrait-screenshot");
+        expect(detected.box).toEqual(box);
+      }
+      // Deterministic clustering: the same pixels always yield the same crop.
+      expect(findPortraitScreenshotCard(image)).toEqual(found);
+    }
+  }, 15_000);
+
+  it("handles a bright card on a dark purple background as well as a dark card on pastel", () => {
+    const box = { x: 62, y: 118, width: 314, height: 445 };
+    const image = syntheticScreenshot(492, 704, [box], "bright-card-on-purple");
+    const detected = detectCardCrop(image);
+    expect(detected.ok).toBe(true);
+    if (detected.ok) expect(detected.box).toEqual(box);
+  }, 15_000);
+
+  it("rejects a flat coloured panel with card-like proportions", () => {
+    const width = 420;
+    const height = 760;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const inPanel = x >= 80 && x < 80 + 270 && y >= 190 && y < 190 + 380;
+        const value = inPanel ? 58 : 202;
+        const offset = (y * width + x) * 4;
+        rgba.set([value, value + (inPanel ? 5 : -12), value + (inPanel ? 9 : 5), 255], offset);
+      }
+    }
+    expect(findPortraitScreenshotCard({ width, height, data: rgba })).toBeNull();
+    expect(detectCardCrop({ width, height, data: rgba }).ok).toBe(false);
+  });
+
+  it("rejects two competing full-card candidates instead of picking one at random", () => {
+    const image = syntheticScreenshot(860, 900, [
+      { x: 52, y: 235, width: 280, height: 400 },
+      { x: 436, y: 252, width: 280, height: 400 },
+    ]);
+    expect(findPortraitScreenshotCard(image)).toBeNull();
+  }, 15_000);
+
+  it("rejects clipped cards and shapes with non-card proportions", () => {
+    const clipped = syntheticScreenshot(480, 900, [{ x: 320, y: 140, width: 280, height: 400 }]);
+    expect(findPortraitScreenshotCard(clipped)).toBeNull();
+    const wide = syntheticScreenshot(640, 900, [{ x: 30, y: 220, width: 570, height: 310 }]);
+    expect(findPortraitScreenshotCard(wide)).toBeNull();
+    const tall = syntheticScreenshot(640, 900, [{ x: 150, y: 80, width: 230, height: 700 }]);
+    expect(findPortraitScreenshotCard(tall)).toBeNull();
+  }, 15_000);
+
+  it("rejects random noise portrait images", () => {
+    const width = 360;
+    const height = 640;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    let state = 987654321;
+    for (let i = 0; i < rgba.length; i += 4) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      rgba[i] = state & 255;
+      rgba[i + 1] = (state >>> 8) & 255;
+      rgba[i + 2] = (state >>> 16) & 255;
+      rgba[i + 3] = 255;
+    }
+    expect(findPortraitScreenshotCard({ width, height, data: rgba })).toBeNull();
+  }, 15_000);
+
+  it("does not attempt generic portrait detection on landscape or tiny images", () => {
+    const box = { x: 60, y: 100, width: 300, height: 430 };
+    const image = syntheticScreenshot(492, 704, [box]);
+    expect(findPortraitScreenshotCard({ width: image.height, height: image.width, data: new Uint8ClampedArray(image.height * image.width * 4).fill(128) })).toBeNull();
+    expect(findPortraitScreenshotCard({ width: 200, height: 310, data: new Uint8ClampedArray(200 * 310 * 4).fill(128) })).toBeNull();
+  });
+});

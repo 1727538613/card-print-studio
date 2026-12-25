@@ -1,12 +1,15 @@
 import type { InputFormat } from "./spec";
+import { findPortraitScreenshotCard } from "./portrait-detect";
 
 /**
- * Card detection for the first release.
+ * Card detection.
  *
- * Two input kinds are supported:
+ * Three input kinds are supported:
  *  1. Already card-shaped portrait images — used as a whole card, untouched.
  *  2. The upright, rounded card embedded in the publisher's promotional
  *     reveal layout used by the reference materials — automatically cropped.
+ *  3. A complete, upright card at any position inside a portrait screenshot —
+ *     found by the background-colour/component recognizer in portrait-detect.
  *
  * The second recognizer does not use per-image coordinates. It measures
  * coherent colour transitions along the four edges of the normalized reveal
@@ -39,7 +42,7 @@ export type DetectResult =
   | {
       ok: true;
       box: CropBox;
-      kind: "official-promo";
+      kind: "official-promo" | "portrait-screenshot";
       confidence: number;
     }
   | {
@@ -123,7 +126,7 @@ export function templateCropBox(width: number, height: number): CropBox {
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 }
 
-export function detectCardCrop(image: RgbaImage): DetectResult {
+function detectOfficialTemplate(image: RgbaImage): DetectResult {
   const { width, height, data } = image;
   if (width < 640 || height < 480) return { ok: false, code: "no-confident-card" };
   if (width <= height) return { ok: false, code: "not-landscape" };
@@ -219,4 +222,40 @@ export function detectCardCrop(image: RgbaImage): DetectResult {
     return { ok: false, code: "no-confident-card" };
   }
   return { ok: true, box, kind: "official-promo", confidence: Math.round(confidence * 10) / 10 };
+}
+
+/**
+ * Detect a card to print. A ready card never reaches this function (the
+ * browser processor uses its bytes directly). Landscape posters use the
+ * strict official-template recognizer; portrait screenshots fall back to the
+ * generalized finder that learns the local background and locates one
+ * compact card-shaped object at any position.
+ */
+export function detectCardCrop(image: RgbaImage): DetectResult {
+  const { width, height, data } = image;
+  if (width <= 0 || height <= 0) return { ok: false, code: "no-confident-card" };
+  if (data.length < width * height * 4) return { ok: false, code: "no-confident-card" };
+  const aspect = width / height;
+  const looksLikeOfficialPoster =
+    width > height && Math.abs(aspect - IMAGE_RULES.posterAspect) <= IMAGE_RULES.posterAspectTolerance;
+  if (width >= 640 && height >= 480 && looksLikeOfficialPoster) {
+    return detectOfficialTemplate(image);
+  }
+  if (height > width) {
+    const found = findPortraitScreenshotCard(image);
+    if (found) {
+      return {
+        ok: true,
+        box: found.box,
+        kind: "portrait-screenshot",
+        confidence: found.confidence,
+      };
+    }
+  }
+  if (width < 640 || height < 480) return { ok: false, code: "no-confident-card" };
+  if (width <= height) return { ok: false, code: "not-landscape" };
+  if (Math.abs(aspect - IMAGE_RULES.posterAspect) > IMAGE_RULES.posterAspectTolerance) {
+    return { ok: false, code: "unsupported-aspect" };
+  }
+  return { ok: false, code: "no-confident-card" };
 }

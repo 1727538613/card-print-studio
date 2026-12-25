@@ -37,6 +37,7 @@ CASES = [
     {"name": "mixed-batch", "pages": [9, 9, 2], "copies": 4, "unique_images": 5},
     {"name": "twelve-designs-4copies", "pages": [9, 9, 9, 9, 9, 3], "copies": 4, "unique_images": 12},
     {"name": "three-designs-9copies", "pages": [9, 9, 9], "copies": 9, "unique_images": 3},
+    {"name": "portrait-screenshot", "pages": [4], "copies": 4, "unique_images": 1},
 ]
 
 

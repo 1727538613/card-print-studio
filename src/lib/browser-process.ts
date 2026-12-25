@@ -108,9 +108,10 @@ export async function processImageFile(
 
   let box: CropBox;
   try {
-    // Keep the reference-size canvas exact. For very large posters, analyze a
-    // proportionally reduced copy, then map the detected bounds to full size.
-    const analysisScale = sourceWidth > 1280 ? 1280 / sourceWidth : 1;
+    // Keep the reference-size canvas exact. For very large posters or tall
+    // phone screenshots, analyze a proportionally reduced copy (longest side
+    // capped at 1280), then map the detected bounds back to full resolution.
+    const analysisScale = Math.min(1, 1280 / Math.max(sourceWidth, sourceHeight));
     const aw = Math.max(1, Math.round(sourceWidth * analysisScale));
     const ah = Math.max(1, Math.round(sourceHeight * analysisScale));
     const { context } = browserCanvas(aw, ah);
@@ -118,15 +119,16 @@ export async function processImageFile(
     const pixels = context.getImageData(0, 0, aw, ah);
     const detected = detectCardCrop({ width: aw, height: ah, data: pixels.data });
     if (!detected.ok) return { ok: false, message: REJECTED_CARD_MESSAGE };
-    const inverse = sourceWidth / aw;
+    const inverseX = sourceWidth / aw;
+    const inverseY = sourceHeight / ah;
     box = {
-      x: Math.max(0, Math.round(detected.box.x * inverse)),
-      y: Math.max(0, Math.round(detected.box.y * inverse)),
+      x: Math.max(0, Math.round(detected.box.x * inverseX)),
+      y: Math.max(0, Math.round(detected.box.y * inverseY)),
       width: 0,
       height: 0,
     };
-    box.width = Math.min(sourceWidth - box.x, Math.round(detected.box.width * inverse));
-    box.height = Math.min(sourceHeight - box.y, Math.round(detected.box.height * inverse));
+    box.width = Math.min(sourceWidth - box.x, Math.round(detected.box.width * inverseX));
+    box.height = Math.min(sourceHeight - box.y, Math.round(detected.box.height * inverseY));
   } catch {
     return { ok: false, message: REJECTED_CARD_MESSAGE };
   }

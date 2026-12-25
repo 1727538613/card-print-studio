@@ -140,7 +140,7 @@ function TermsDialog({ open, onClose }: { open: boolean; onClose: () => void }) 
         <div className="terms-copy">
           <p><strong>只在本机处理。</strong>你选的图片、裁出的卡图、生成的 Word 和 PDF 都在浏览器内完成，不上传到服务器，也不存入账号或图库。刷新、关闭或清空后，本次内容不再保留，请及时保存下载的文件。</p>
           <p><strong>仅用于合法用途。</strong>请只使用你本人有权使用的素材，仅用于个人合法打印；不要上传违法、侵权或涉及他人隐私的内容。</p>
-          <p><strong>先看结果，再打印。</strong>标红的图片不会被采用，可能不会进入最终文件。自动裁剪只支持完整、大致正放、边界可辨的官方宣传图版式；其他图片请先在外面的工具里裁好，再用“已经裁好的卡图”上传。</p>
+          <p><strong>先看结果，再打印。</strong>标红的图片不会被采用，可能不会进入最终文件。自动裁剪支持完整、大致正放的官方宣传图，以及竖版截图里一张完整、正放、与背景有明显区分的卡片。多张完整卡竞争、相邻残卡、遮挡、倾斜或太糊时会拒绝；拿不准请先在外面裁好，再用“已经裁好的卡图”上传。</p>
           <p><strong>成品由你保管。</strong>本工具不提供卡图库，不公开展示或分享素材。下载后的文件请勿用于侵权传播。</p>
         </div>
         <button type="button" className="terms-confirm" onClick={onClose} autoFocus>我知道了</button>
@@ -489,7 +489,7 @@ function App() {
             <p className="eyebrow"><span className="eyebrow-line" />选图 · 排版 · 打印</p>
             <h1 id="page-title">选好图，<span>直接出打印稿。</span></h1>
           </div>
-          <p className="workbench-lead">已是整张卡图，直接入版；清晰正放的官方宣传图，自动裁出卡面，一次得到 Word 与 PDF。</p>
+          <p className="workbench-lead">已是整张卡图，直接入版；官方宣传图或竖版截图里的完整卡片，自动裁出卡面，一次得到 Word 与 PDF。</p>
         </section>
 
         <div className="studio">
@@ -797,7 +797,7 @@ function App() {
               ) : runComplete ? (
                 <div className="output-placeholder error-placeholder" role="alert">
                   <IconAlert size={22} />
-                  <div><strong>没有可排版的卡图</strong><p>请按红色提示换一张清晰的官方宣传图，或先裁好再上传。</p></div>
+                  <div><strong>没有可排版的卡图</strong><p>请按红色提示换一张清晰的官方宣传图或竖版截图，或先裁好再上传。</p></div>
                 </div>
               ) : rows.length === 0 ? (
                 <div className="inspector-help">
@@ -827,7 +827,7 @@ function App() {
             <h2>图片进，打印稿出。</h2>
           </div>
           <div className="how-grid">
-            <div className="how-step"><span>01</span><div><strong>直接选图</strong><p>成卡按原样用；宣传图自动找卡面。拿不准的标红，不拿错图凑数。</p></div></div>
+            <div className="how-step"><span>01</span><div><strong>直接选图</strong><p>成卡按原样用；宣传图和竖版截图里的单张卡自动裁出来。拿不准的标红，不拿错图凑数。</p></div></div>
             <div className="how-step"><span>02</span><div><strong>只设一个份数</strong><p>默认每款 4 份，1–9 份随你。每页 9 格，装不下就自动加页。</p></div></div>
             <div className="how-step"><span>03</span><div><strong>保存，去打印</strong><p>拿到 A4、63×88 mm 卡位的 Word 与 PDF，选“实际大小”打印。</p></div></div>
           </div>
@@ -835,7 +835,7 @@ function App() {
       </main>
 
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.1 本地版</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.2 本地版</span>
         <span>为方便打印而做，只为个人合法使用。</span>
       </footer>
 
