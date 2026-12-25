@@ -141,10 +141,60 @@ function TermsDialog({ open, onClose }: { open: boolean; onClose: () => void }) 
           <p><strong>只在本机处理。</strong>你选的图片、裁出的卡图、生成的 Word 和 PDF 都在浏览器内完成，不上传到服务器，也不存入账号或图库。刷新、关闭或清空后，本次内容不再保留，请及时保存下载的文件。</p>
           <p><strong>仅用于合法用途。</strong>请只使用你本人有权使用的素材，仅用于个人合法打印；不要上传违法、侵权或涉及他人隐私的内容。</p>
           <p><strong>先看结果，再打印。</strong>标红的图片不会被采用，可能不会进入最终文件。自动裁剪只支持完整、大致正放、边界可辨的官方宣传图版式；其他图片请先在外面的工具里裁好，再用“已经裁好的卡图”上传。</p>
-          <p><strong>成品由你保管。</strong>本工具不提供卡图库，不公开展示或分享任何人的素材；下载后的文件请不要用来传播侵权内容。</p>
+          <p><strong>成品由你保管。</strong>本工具不提供卡图库，不公开展示或分享素材。下载后的文件请勿用于侵权传播。</p>
         </div>
         <button type="button" className="terms-confirm" onClick={onClose} autoFocus>我知道了</button>
       </section>
+    </div>
+  );
+}
+
+/** Layout changes at the same 980px breakpoint as `.studio` in styles.css. */
+function useCompactLayout(): boolean {
+  const [compact, setCompact] = useState(() => window.matchMedia("(max-width: 980px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 980px)");
+    const update = () => setCompact(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return compact;
+}
+
+function OutputPanel({
+  outputs,
+  failedCount,
+  onDownload,
+}: {
+  outputs: Outputs;
+  failedCount: number;
+  onDownload: (file: DownloadFile) => void;
+}) {
+  return (
+    <div className="outputs" aria-live="polite">
+      <div className="success-line">
+        <span className="success-mark"><IconCheck size={17} /></span>
+        <div>
+          <strong>打印稿已准备好</strong>
+          <p>{outputs.validCount} 款 × {outputs.copies} 份 · 共 {outputs.placements} 张 · {outputs.pages} 页</p>
+        </div>
+      </div>
+      {failedCount > 0 && (
+        <p className="skipped-note"><IconAlert size={15} /> 有 {failedCount} 张未采用，没有进入成品。</p>
+      )}
+      <div className="download-grid">
+        <button type="button" className="download-button primary-download" onClick={() => onDownload(outputs.docx)}>
+          <span className="download-icon"><IconDoc size={24} /></span>
+          <span className="download-copy"><strong>下载 Word</strong><small>.docx · {formatBytes(outputs.docx.size)}</small></span>
+          <IconDownload size={20} />
+        </button>
+        <button type="button" className="download-button outline-download" onClick={() => onDownload(outputs.pdf)}>
+          <span className="download-icon"><IconDoc size={24} /></span>
+          <span className="download-copy"><strong>下载 PDF</strong><small>.pdf · {formatBytes(outputs.pdf.size)}</small></span>
+          <IconDownload size={20} />
+        </button>
+      </div>
+      <p className="save-hint">离开前记得保存下载文件，刷新后不会保留。</p>
     </div>
   );
 }
@@ -163,8 +213,11 @@ function App() {
   const [rejected, setRejected] = useState<RejectedCandidate[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const [previewPage, setPreviewPage] = useState(0);
+  const compactLayout = useCompactLayout();
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const mobileOutputRef = useRef<HTMLElement>(null);
+  const inspectorRef = useRef<HTMLElement>(null);
   const trackedUrls = useRef(new Set<string>());
   const operationId = useRef(0);
 
@@ -187,6 +240,18 @@ function App() {
       urls.clear();
     };
   }, []);
+
+  // On phones the generated download panel is placed near the upload area
+  // (instead of after the whole input tray). Bring it into view on completion
+  // so the next action is visible without hunting down a long page.
+  useEffect(() => {
+    if (!compactLayout) return;
+    if (outputs) {
+      mobileOutputRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (runComplete && !progress) {
+      inspectorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [compactLayout, outputs, runComplete, progress]);
 
   function invalidateOutputs() {
     if (outputs) {
@@ -419,19 +484,12 @@ function App() {
       </header>
 
       <main>
-        <section className="hero" aria-labelledby="page-title">
-          <div className="hero-copy">
+        <section className="workbench-intro" aria-labelledby="page-title">
+          <div className="workbench-title">
             <p className="eyebrow"><span className="eyebrow-line" />选图 · 排版 · 打印</p>
-            <h1 id="page-title">选好图，<br /><span>直接出打印稿。</span></h1>
+            <h1 id="page-title">选好图，<span>直接出打印稿。</span></h1>
           </div>
-          <div className="hero-aside">
-            <p>不必先学排版。已经是整张卡图的直接入版；清晰正放的官方宣传图，自动替你裁出卡面。</p>
-            <div className="hero-facts" aria-label="产品特点">
-              <span><IconShield size={16} />图片不上传</span>
-              <span><IconSpark size={16} />不用注册</span>
-              <span><IconDoc size={16} />Word＋PDF</span>
-            </div>
-          </div>
+          <p className="workbench-lead">已是整张卡图，直接入版；清晰正放的官方宣传图，自动裁出卡面，一次得到 Word 与 PDF。</p>
         </section>
 
         <div className="studio">
@@ -483,6 +541,7 @@ function App() {
                 <span>JPG · PNG · WebP</span>
                 <span>最多 {LIMITS.maxFiles} 张</span>
                 <span>单张 ≤ {formatBytes(LIMITS.maxFileBytes)}</span>
+                <span>只在本机处理，不上传</span>
               </p>
             </div>
 
@@ -502,6 +561,12 @@ function App() {
                   <IconX size={17} />
                 </button>
               </div>
+            )}
+
+            {compactLayout && outputs && (
+              <section className="mobile-outputs" ref={mobileOutputRef} aria-label="已生成的打印稿">
+                <OutputPanel outputs={outputs} failedCount={failedCount} onDownload={downloadFile} />
+              </section>
             )}
 
             {rows.length > 0 && (
@@ -626,13 +691,12 @@ function App() {
                 : !agreed
                   ? "勾选上方确认后即可生成。"
                   : outputs
-                    ? `${validRows.length} 款 × ${copies} 份 = ${validRows.length * copies} 张，已排成 ${outputs.pages} 页。`
-                    : `${validRows.length} 款 × ${copies} 份 = ${validRows.length * copies} 张，将排成 ${Math.max(previewLayout.length, 0)} 页。`}
-              <span> 图片只留在本机。</span>
+                    ? `此设置已排好 ${outputs.pages} 页；增删图片或改份数后需重新生成。`
+                    : `当前 ${validRows.length} 款 × ${copies} 份 = ${validRows.length * copies} 张，将排成 ${Math.max(previewLayout.length, 0)} 页。`}
             </p>
           </section>
 
-          <aside className="inspector" aria-label="印前检查与下载">
+          <aside className="inspector" ref={inspectorRef} aria-label="印前检查与下载">
             <div className="inspector-head">
               <div className="inspector-title">
                 <span className="live-dot" />
@@ -671,7 +735,6 @@ function App() {
             </div>
 
             <div className="sheet-stage">
-              <div className="sheet-shadow" aria-hidden="true" />
               <div className={`sheet ${validRows.length === 0 ? "is-empty" : ""}`} aria-label={`第一页打印预览，共 ${previewLayout.length} 页`}>
                 <div className="sheet-grid">
                   {Array.from({ length: GRID.cols * GRID.rows }, (_, slotIndex) => {
@@ -717,37 +780,14 @@ function App() {
               {previewLayout.length === 1 && <span>第 1 / 1 页</span>}
             </div>
 
+            {!(compactLayout && outputs) && (
             <div className="output-area">
               {outputs ? (
-                <div className="outputs" aria-live="polite">
-                  <div className="success-line">
-                    <span className="success-mark"><IconCheck size={17} /></span>
-                    <div>
-                      <strong>打印稿已准备好</strong>
-                      <p>{outputs.validCount} 款 × {outputs.copies} 份 · 共 {outputs.placements} 张 · {outputs.pages} 页</p>
-                    </div>
-                  </div>
-                  {failedCount > 0 && (
-                    <p className="skipped-note"><IconAlert size={15} /> 有 {failedCount} 张未采用，没有进入成品。</p>
-                  )}
-                  <div className="download-grid">
-                    <button type="button" className="download-button primary-download" onClick={() => downloadFile(outputs.docx)}>
-                      <span className="download-icon"><IconDoc size={24} /></span>
-                      <span className="download-copy"><strong>下载 Word</strong><small>.docx · {formatBytes(outputs.docx.size)}</small></span>
-                      <IconDownload size={20} />
-                    </button>
-                    <button type="button" className="download-button outline-download" onClick={() => downloadFile(outputs.pdf)}>
-                      <span className="download-icon"><IconDoc size={24} /></span>
-                      <span className="download-copy"><strong>下载 PDF</strong><small>.pdf · {formatBytes(outputs.pdf.size)}</small></span>
-                      <IconDownload size={20} />
-                    </button>
-                  </div>
-                  <p className="save-hint">文件只在这台设备上生成。离开前记得保存好。</p>
-                </div>
+                <OutputPanel outputs={outputs} failedCount={failedCount} onDownload={downloadFile} />
               ) : progress ? (
                 <div className="output-placeholder busy-placeholder">
                   <span className="spinner" aria-hidden="true" />
-                  <div><strong>请稍等，不要关闭页面</strong><p>正在你的设备上完成全部处理，不会上传图片。</p></div>
+                  <div><strong>请稍等，不要关闭页面</strong><p>正在本机完成全部处理，请保持页面打开。</p></div>
                 </div>
               ) : operationError ? (
                 <div className="output-placeholder error-placeholder" role="alert">
@@ -777,6 +817,7 @@ function App() {
                 </div>
               )}
             </div>
+            )}
           </aside>
         </div>
 
@@ -790,7 +831,6 @@ function App() {
             <div className="how-step"><span>02</span><div><strong>只设一个份数</strong><p>默认每款 4 份，1–9 份随你。每页 9 格，装不下就自动加页。</p></div></div>
             <div className="how-step"><span>03</span><div><strong>保存，去打印</strong><p>拿到 A4、63×88 mm 卡位的 Word 与 PDF，选“实际大小”打印。</p></div></div>
           </div>
-          <p className="how-note"><IconShield size={15} /> 全程不上传；刷新即清空。本工具只处理，不提供卡图库。</p>
         </section>
       </main>
 

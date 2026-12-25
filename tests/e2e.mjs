@@ -63,7 +63,7 @@ try {
     const { context, page, consoleErrors, pageErrors, requests } = await newPage(vp);
     await open(page);
     assert.equal(await page.title(), "卡图打印助手 · 把卡图排成 A4 打印稿");
-    assert.equal(await page.locator("h1").innerText(), "选好图，\n直接出打印稿。");
+    assert.equal(await page.locator("h1").innerText(), "选好图，直接出打印稿。");
     assert.equal(await page.locator(".generate-button").isDisabled(), true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     assert.equal(await page.evaluate(async () => (await indexedDB.databases()).length), 0);
@@ -129,6 +129,7 @@ try {
       assert.equal(await page.locator(".sheet-cell.is-filled").count(), filled);
     }
     await page.getByRole("button", { name: "上一页预览", exact: true }).click();
+    await page.waitForTimeout(500);
     await page.screenshot({ path: path.join(artifacts, "mobile-results.png"), fullPage: true });
     await page.screenshot({ path: path.join(artifacts, "mobile-results-viewport.png"), fullPage: false });
 
@@ -185,6 +186,7 @@ try {
     }
     assert.equal(await page.locator(".sheet-cell.is-filled").count(), 3);
     await page.getByRole("button", { name: "上一页预览", exact: true }).click();
+    await page.waitForTimeout(500);
     await page.screenshot({ path: path.join(artifacts, "desktop-results.png"), fullPage: true });
     const docx = await saveDownload(page, "下载 Word", "twelve-designs-4copies.docx");
     const pdf = await saveDownload(page, "下载 PDF", "twelve-designs-4copies.pdf");
