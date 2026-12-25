@@ -1,0 +1,198 @@
+import type { InputFormat } from "./spec";
+
+/**
+ * Card detection for the first release.
+ *
+ * Two input kinds are supported:
+ *  1. Already card-shaped portrait images — used as a whole card, untouched.
+ *  2. The upright, rounded card embedded in the publisher's promotional
+ *     reveal layout used by the reference materials — automatically cropped.
+ *
+ * The second recognizer does not use per-image coordinates. It measures
+ * coherent colour transitions along the four edges of the normalized reveal
+ * layout, after checking the poster's aspect ratio. A photo or unrelated
+ * screenshot that merely happens to have a similar shape fails those checks
+ * and is rejected. We prefer a visible rejection over a plausible bad crop.
+ */
+
+export interface RgbaImage {
+  width: number;
+  height: number;
+  /** RGBA, row-major, same layout as Canvas ImageData. */
+  data: ArrayLike<number>;
+}
+
+export interface CropBox {
+  /** Left pixel, inclusive. */
+  x: number;
+  /** Top pixel, inclusive. */
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type DetectResult =
+  | {
+      ok: true;
+      box: CropBox;
+      kind: "official-promo";
+      confidence: number;
+    }
+  | {
+      ok: false;
+      code: "not-landscape" | "unsupported-aspect" | "no-confident-card";
+    };
+
+export const IMAGE_RULES = {
+  readyAspectMin: 0.68,
+  readyAspectMax: 0.75,
+  /** Official promo canvases are 1280×1024, or a proportional downscale. */
+  posterAspect: 1280 / 1024,
+  posterAspectTolerance: 0.03,
+  /** Fractions of the normalized 1280×1024 reveal template. */
+  template: {
+    left: 152 / 1280,
+    rightExclusive: 623 / 1280,
+    top: 151 / 1024,
+    bottomExclusive: 807 / 1024,
+  },
+  cornerOmissionFraction: 0.06,
+  minConfidence: 4.5,
+  minSideMean: 1.5,
+  minCoherence: 0.72,
+} as const;
+
+/** True when the image itself already fills a standard trading-card shape. */
+export function isReadyCardSize(width: number, height: number): boolean {
+  if (width <= 0 || height <= 0) return false;
+  const aspect = width / height;
+  return aspect >= IMAGE_RULES.readyAspectMin && aspect <= IMAGE_RULES.readyAspectMax;
+}
+
+export function readFormatFromBytes(bytes: Uint8Array): InputFormat | null {
+  if (
+    bytes.length >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return "jpg";
+  }
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length >= png.length && png.every((byte, index) => bytes[index] === byte)) {
+    return "png";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "webp";
+  }
+  return null;
+}
+
+interface SideStats {
+  /** Signed mean luminance step along the side. */
+  mean: number;
+  /** Absolute mean: how strong is the coherent edge? */
+  magnitude: number;
+  /** |sum of steps| / sum of absolute steps. Random texture cancels out. */
+  coherence: number;
+}
+
+/**
+ * Crop bounds for the official promo layout at a given canvas size.
+ * Returned box is right/bottom-exclusive.
+ */
+export function templateCropBox(width: number, height: number): CropBox {
+  const x0 = Math.round(width * IMAGE_RULES.template.left);
+  const x1 = Math.round(width * IMAGE_RULES.template.rightExclusive);
+  const y0 = Math.round(height * IMAGE_RULES.template.top);
+  const y1 = Math.round(height * IMAGE_RULES.template.bottomExclusive);
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+export function detectCardCrop(image: RgbaImage): DetectResult {
+  const { width, height, data } = image;
+  if (width < 640 || height < 480) return { ok: false, code: "no-confident-card" };
+  if (width <= height) return { ok: false, code: "not-landscape" };
+  const aspect = width / height;
+  if (Math.abs(aspect - IMAGE_RULES.posterAspect) > IMAGE_RULES.posterAspectTolerance) {
+    return { ok: false, code: "unsupported-aspect" };
+  }
+  if (data.length < width * height * 4) return { ok: false, code: "no-confident-card" };
+
+  const box = templateCropBox(width, height);
+  const { x: x0, y: y0, width: bw, height: bh } = box;
+  if (x0 < 2 || y0 < 2 || x0 + bw >= width || y0 + bh >= height) {
+    return { ok: false, code: "no-confident-card" };
+  }
+  const lum = new Float32Array(width * height);
+  for (let pixel = 0, offset = 0; pixel < lum.length; pixel += 1, offset += 4) {
+    lum[pixel] = 0.2126 * data[offset] + 0.7152 * data[offset + 1] + 0.0722 * data[offset + 2];
+  }
+
+  const my = Math.max(2, Math.round(IMAGE_RULES.cornerOmissionFraction * bh));
+  const mx = Math.max(2, Math.round(IMAGE_RULES.cornerOmissionFraction * bw));
+  const startY = y0 + my;
+  const endY = y0 + bh - my;
+  const startX = x0 + mx;
+  const endX = x0 + bw - mx;
+
+  // The boundaries are the pixel pairs just outside/inside the rounded card.
+  // Accumulate outside-minus-inside luminance steps directly, avoiding large
+  // intermediate gradient arrays on memory-constrained phones.
+  function verticalBoundary(insideX: number, outsideX: number): SideStats {
+    let sum = 0;
+    let abs = 0;
+    for (let y = startY; y < endY; y += 1) {
+      const row = y * width;
+      const step = lum[row + outsideX] - lum[row + insideX];
+      sum += step;
+      abs += Math.abs(step);
+    }
+    const count = endY - startY;
+    return { mean: sum / count, magnitude: Math.abs(sum) / count, coherence: abs === 0 ? 0 : Math.abs(sum) / abs };
+  }
+  function horizontalBoundary(insideY: number, outsideY: number): SideStats {
+    let sum = 0;
+    let abs = 0;
+    const insideRow = insideY * width;
+    const outsideRow = outsideY * width;
+    for (let x = startX; x < endX; x += 1) {
+      const step = lum[outsideRow + x] - lum[insideRow + x];
+      sum += step;
+      abs += Math.abs(step);
+    }
+    const count = endX - startX;
+    return { mean: sum / count, magnitude: Math.abs(sum) / count, coherence: abs === 0 ? 0 : Math.abs(sum) / abs };
+  }
+
+  const sides = [
+    verticalBoundary(x0, x0 - 1),
+    verticalBoundary(x0 + bw - 1, x0 + bw),
+    horizontalBoundary(y0, y0 - 1),
+    horizontalBoundary(y0 + bh - 1, y0 + bh),
+  ];
+  const confidence = Math.pow(
+    sides.reduce((product, side) => product * Math.max(side.magnitude, 1e-6), 1),
+    1 / 4,
+  );
+  const minMagnitude = Math.min(...sides.map((side) => side.magnitude));
+  const minCoherence = Math.min(...sides.map((side) => side.coherence));
+  if (
+    confidence < IMAGE_RULES.minConfidence ||
+    minMagnitude < IMAGE_RULES.minSideMean ||
+    minCoherence < IMAGE_RULES.minCoherence
+  ) {
+    return { ok: false, code: "no-confident-card" };
+  }
+  return { ok: true, box, kind: "official-promo", confidence: Math.round(confidence * 10) / 10 };
+}

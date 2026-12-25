@@ -1,0 +1,36 @@
+{
+  "name": "card-print-studio",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@11.28.5",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "description": "卡图打印助手：浏览器本地把卡图排成 A4 Word / PDF 打印稿",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node tests/e2e.mjs"
+  },
+  "dependencies": {
+    "docx": "9.21.0",
+    "pdf-lib": "1.17.1",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.1",
+    "playwright-core": "1.57.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vitest": "4.0.16"
+  }
+}

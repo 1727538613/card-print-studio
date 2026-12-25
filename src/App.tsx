@@ -1,0 +1,807 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+} from "react";
+import {
+  IconAlert,
+  IconArrowLeft,
+  IconArrowRight,
+  IconBrand,
+  IconCheck,
+  IconDoc,
+  IconDownload,
+  IconMinus,
+  IconPlus,
+  IconRefresh,
+  IconShield,
+  IconSpark,
+  IconUpload,
+  IconX,
+} from "./components/Icons";
+import { processImageFile } from "./lib/browser-process";
+import type { CropBox } from "./lib/detect";
+import { generateDocx } from "./lib/export-docx";
+import { generatePdf } from "./lib/export-pdf";
+import {
+  COPIES,
+  FORMAT_LABEL,
+  GRID,
+  LIMITS,
+  clampCopies,
+  buildLayout,
+  formatBytes,
+  makeOutputBaseName,
+  type InputFormat,
+  type SourceImage,
+} from "./lib/spec";
+import { screenCandidates, type CandidateFile, type RejectedCandidate } from "./lib/validation";
+import "./styles.css";
+
+type RowStatus = "pending" | "processing" | "ready" | "cropped" | "failed";
+
+interface RowResult {
+  kind: "ready" | "cropped";
+  card: SourceImage;
+  previewUrl: string;
+  sourceWidth: number;
+  sourceHeight: number;
+  box?: CropBox;
+}
+
+interface PrintRow {
+  id: string;
+  file: File;
+  name: string;
+  size: number;
+  format: InputFormat;
+  previewUrl: string;
+  status: RowStatus;
+  error?: string;
+  result?: RowResult;
+}
+
+interface BrowserCandidate extends CandidateFile {
+  file: File;
+}
+
+interface DownloadFile {
+  url: string;
+  name: string;
+  size: number;
+}
+
+interface Outputs {
+  docx: DownloadFile;
+  pdf: DownloadFile;
+  validCount: number;
+  copies: number;
+  placements: number;
+  pages: number;
+}
+
+type Progress =
+  | { phase: "images"; current: number; total: number }
+  | { phase: "docx" }
+  | { phase: "pdf" };
+
+let fallbackId = 0;
+function newId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  fallbackId += 1;
+  return `input-${Date.now()}-${fallbackId}`;
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+const STATUS_LABEL: Record<RowStatus, string> = {
+  pending: "待生成",
+  processing: "正在识别",
+  ready: "整卡可用",
+  cropped: "已裁出卡面",
+  failed: "未采用",
+};
+
+function TermsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section className="terms-dialog" role="dialog" aria-modal="true" aria-labelledby="terms-title">
+        <div className="terms-top">
+          <div className="terms-icon"><IconShield size={26} /></div>
+          <div>
+            <p className="eyebrow tiny">使用前请看一眼</p>
+            <h2 id="terms-title">使用提示</h2>
+          </div>
+          <button type="button" className="icon-button modal-close" onClick={onClose} aria-label="关闭使用提示">
+            <IconX size={20} />
+          </button>
+        </div>
+        <div className="terms-copy">
+          <p><strong>只在本机处理。</strong>你选的图片、裁出的卡图、生成的 Word 和 PDF 都在浏览器内完成，不上传到服务器，也不存入账号或图库。刷新、关闭或清空后，本次内容不再保留，请及时保存下载的文件。</p>
+          <p><strong>仅用于合法用途。</strong>请只使用你本人有权使用的素材，仅用于个人合法打印；不要上传违法、侵权或涉及他人隐私的内容。</p>
+          <p><strong>先看结果，再打印。</strong>标红的图片不会被采用，可能不会进入最终文件。自动裁剪只支持完整、大致正放、边界可辨的官方宣传图版式；其他图片请先在外面的工具里裁好，再用“已经裁好的卡图”上传。</p>
+          <p><strong>成品由你保管。</strong>本工具不提供卡图库，不公开展示或分享任何人的素材；下载后的文件请不要用来传播侵权内容。</p>
+        </div>
+        <button type="button" className="terms-confirm" onClick={onClose} autoFocus>我知道了</button>
+      </section>
+    </div>
+  );
+}
+
+function App() {
+  const [rows, setRows] = useState<PrintRow[]>([]);
+  const [copies, setCopies] = useState<number>(COPIES.defaultValue);
+  const [agreed, setAgreed] = useState(false);
+  const [showTerms, setShowTerms] = useState(false);
+  const [outputs, setOutputs] = useState<Outputs | null>(null);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [isReadingFiles, setIsReadingFiles] = useState(false);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [runComplete, setRunComplete] = useState(false);
+  const [operationError, setOperationError] = useState<string | null>(null);
+  const [rejected, setRejected] = useState<RejectedCandidate[]>([]);
+  const [dragActive, setDragActive] = useState(false);
+  const [previewPage, setPreviewPage] = useState(0);
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const trackedUrls = useRef(new Set<string>());
+  const operationId = useRef(0);
+
+  const trackUrl = (url: string) => {
+    trackedUrls.current.add(url);
+    return url;
+  };
+  const releaseUrl = (url: string) => {
+    if (trackedUrls.current.delete(url)) URL.revokeObjectURL(url);
+  };
+  const releaseOutputUrls = (value: Outputs) => {
+    releaseUrl(value.docx.url);
+    releaseUrl(value.pdf.url);
+  };
+
+  useEffect(() => {
+    const urls = trackedUrls.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
+
+  function invalidateOutputs() {
+    if (outputs) {
+      releaseOutputUrls(outputs);
+      setOutputs(null);
+    }
+    setRunComplete(false);
+    setOperationError(null);
+  }
+
+  function openPicker() {
+    if (isProcessing || isReadingFiles) return;
+    inputRef.current?.click();
+  }
+
+  async function addFiles(fileList: File[]) {
+    if (fileList.length === 0 || isProcessing || isReadingFiles) return;
+    setIsReadingFiles(true);
+    try {
+      const candidates: BrowserCandidate[] = await Promise.all(
+        fileList.map(async (file) => ({
+          file,
+          name: file.name,
+          size: file.size,
+          prefix: new Uint8Array(await file.slice(0, 12).arrayBuffer()),
+        })),
+      );
+      const screened = screenCandidates(rows.map((row) => row.size), candidates);
+      setRejected(screened.rejected);
+      if (screened.accepted.length > 0) {
+        const additions: PrintRow[] = screened.accepted.map(({ candidate, format }) => ({
+          id: newId(),
+          file: candidate.file,
+          name: candidate.name,
+          size: candidate.size,
+          format,
+          previewUrl: trackUrl(URL.createObjectURL(candidate.file)),
+          status: "pending",
+        }));
+        invalidateOutputs();
+        setRows((previous) => [...previous, ...additions]);
+        setPreviewPage(0);
+      }
+    } catch {
+      setRejected([{ name: "所选的图片", message: "读取文件时出了点问题，请重新选择一次。" }]);
+    } finally {
+      setIsReadingFiles(false);
+    }
+  }
+
+  function handleInputChange(event: ChangeEvent<HTMLInputElement>) {
+    const selected = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    void addFiles(selected);
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setDragActive(false);
+    if (isProcessing || isReadingFiles) return;
+    void addFiles(Array.from(event.dataTransfer.files));
+  }
+
+  function removeRow(id: string) {
+    if (isProcessing) return;
+    const row = rows.find((item) => item.id === id);
+    if (!row) return;
+    releaseUrl(row.previewUrl);
+    if (row.result && row.result.previewUrl !== row.previewUrl) releaseUrl(row.result.previewUrl);
+    invalidateOutputs();
+    setRows((previous) => previous.filter((item) => item.id !== id));
+  }
+
+  function resetAll() {
+    if (isProcessing) return;
+    operationId.current += 1;
+    invalidateOutputs();
+    for (const row of rows) {
+      releaseUrl(row.previewUrl);
+      if (row.result && row.result.previewUrl !== row.previewUrl) releaseUrl(row.result.previewUrl);
+    }
+    setRows([]);
+    setRejected([]);
+    setAgreed(false);
+    setProgress(null);
+    setRunComplete(false);
+    setOperationError(null);
+    setPreviewPage(0);
+    setCopies(COPIES.defaultValue);
+  }
+
+  function changeCopies(next: number) {
+    if (isProcessing) return;
+    const value = clampCopies(next);
+    if (value === copies) return;
+    setCopies(value);
+    invalidateOutputs();
+    setPreviewPage(0);
+  }
+
+  async function handleGenerate() {
+    if (isProcessing || rows.length === 0 || !agreed) return;
+    const op = ++operationId.current;
+    if (outputs) {
+      releaseOutputUrls(outputs);
+      setOutputs(null);
+    }
+    setOperationError(null);
+    setRunComplete(false);
+    setRejected([]);
+    setIsProcessing(true);
+    let working = rows.map((row) => ({ ...row }));
+    try {
+      const total = working.length;
+      for (let index = 0; index < working.length; index += 1) {
+        const row = working[index];
+        if (row.status !== "pending") continue;
+        working[index] = { ...row, status: "processing", error: undefined };
+        setRows([...working]);
+        setProgress({ phase: "images", current: index + 1, total });
+        await nextFrame();
+        let processed;
+        try {
+          processed = await processImageFile(row.file, row.format, row.id, row.previewUrl);
+        } catch {
+          processed = { ok: false as const, message: "这张图片处理失败，请换一张。其他图片不受影响。" };
+        }
+        if (op !== operationId.current) return;
+        if (processed.ok) {
+          trackUrl(processed.previewUrl);
+          working[index] = {
+            ...row,
+            status: processed.kind,
+            error: undefined,
+            result: {
+              kind: processed.kind,
+              card: processed.card,
+              previewUrl: processed.previewUrl,
+              sourceWidth: processed.sourceWidth,
+              sourceHeight: processed.sourceHeight,
+              box: processed.box,
+            },
+          };
+        } else {
+          working[index] = { ...row, status: "failed", error: processed.message, result: undefined };
+        }
+        setRows([...working]);
+        await nextFrame();
+      }
+
+      const successful = working.flatMap((row) => (row.result ? [row.result.card] : []));
+      if (successful.length === 0) {
+        setProgress(null);
+        setRunComplete(true);
+        return;
+      }
+
+      setProgress({ phase: "docx" });
+      await nextFrame();
+      const docx = await generateDocx(successful, copies);
+      if (op !== operationId.current) return;
+      setProgress({ phase: "pdf" });
+      await nextFrame();
+      const pdf = await generatePdf(successful, copies);
+      if (op !== operationId.current) return;
+      if (docx.pageCount !== pdf.pageCount) throw new Error("exporter page count mismatch");
+
+      const pages = docx.pageCount;
+      const placements = successful.length * copies;
+      const baseName = makeOutputBaseName(successful.length, copies, pages);
+      const nextOutputs: Outputs = {
+        docx: { url: trackUrl(URL.createObjectURL(docx.blob)), name: `${baseName}.docx`, size: docx.blob.size },
+        pdf: { url: trackUrl(URL.createObjectURL(pdf.blob)), name: `${baseName}.pdf`, size: pdf.blob.size },
+        validCount: successful.length,
+        copies,
+        placements,
+        pages,
+      };
+      setOutputs(nextOutputs);
+      setRunComplete(true);
+    } catch (error) {
+      console.error("print export failed", error);
+      setOperationError("生成打印稿时出了点问题。图片和设置都还在，请再生成一次；若仍然失败，可以先减少图片数量。");
+      setRunComplete(true);
+    } finally {
+      if (op === operationId.current) {
+        setProgress(null);
+        setIsProcessing(false);
+      }
+    }
+  }
+
+  function downloadFile(file: DownloadFile) {
+    const anchor = document.createElement("a");
+    anchor.href = file.url;
+    anchor.download = file.name;
+    anchor.rel = "noopener";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  const failedCount = rows.filter((row) => row.status === "failed").length;
+  const validRows = useMemo(() => rows.filter((row) => row.status !== "failed"), [rows]);
+  const previewLayout = useMemo(() => {
+    const dimensions = validRows.map((row) =>
+      row.result ? { width: row.result.card.width, height: row.result.card.height } : { width: 471, height: 656 },
+    );
+    return buildLayout(dimensions, copies);
+  }, [validRows, copies]);
+  const currentPreviewPage = Math.min(previewPage, Math.max(previewLayout.length - 1, 0));
+  const previewPlacements = previewLayout[currentPreviewPage]?.placements ?? [];
+  const placementBySlot = new Map(previewPlacements.map((placement) => [placement.slotIndex, placement]));
+  const progressPercent =
+    progress?.phase === "images" ? Math.round((progress.current / progress.total) * 100) : 100;
+
+  return (
+    <div className="app">
+      <div className="paper-grain" aria-hidden="true" />
+      <header className="site-header">
+        <a className="brand" href="./" aria-label="卡图打印助手首页">
+          <span className="brand-mark"><IconBrand size={32} /></span>
+          <span className="brand-name">卡图打印助手</span>
+          <span className="brand-version">A4 · 本地版</span>
+        </a>
+        <button type="button" className="header-link" onClick={() => setShowTerms(true)}>
+          <IconShield size={17} />
+          使用提示
+        </button>
+      </header>
+
+      <main>
+        <section className="hero" aria-labelledby="page-title">
+          <div className="hero-copy">
+            <p className="eyebrow"><span className="eyebrow-line" />选图 · 排版 · 打印</p>
+            <h1 id="page-title">选好图，<br /><span>直接出打印稿。</span></h1>
+          </div>
+          <div className="hero-aside">
+            <p>不必先学排版。已经是整张卡图的直接入版；清晰正放的官方宣传图，自动替你裁出卡面。</p>
+            <div className="hero-facts" aria-label="产品特点">
+              <span><IconShield size={16} />图片不上传</span>
+              <span><IconSpark size={16} />不用注册</span>
+              <span><IconDoc size={16} />Word＋PDF</span>
+            </div>
+          </div>
+        </section>
+
+        <div className="studio">
+          <section className="controls" aria-label="准备打印稿">
+            <input
+              ref={inputRef}
+              id="card-files"
+              className="visually-hidden"
+              type="file"
+              accept=".jpg,.jpeg,.jfif,.png,.webp,image/jpeg,image/png,image/webp"
+              multiple
+              onChange={handleInputChange}
+              tabIndex={-1}
+            />
+            <div
+              className={`dropzone ${dragActive ? "is-dragging" : ""} ${rows.length > 0 ? "is-compact" : ""}`}
+              onDragEnter={(event) => {
+                event.preventDefault();
+                if (!isProcessing && !isReadingFiles) setDragActive(true);
+              }}
+              onDragOver={(event) => event.preventDefault()}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false);
+              }}
+              onDrop={handleDrop}
+            >
+              <span className="crop-corner corner-tl" aria-hidden="true" />
+              <span className="crop-corner corner-tr" aria-hidden="true" />
+              <span className="crop-corner corner-bl" aria-hidden="true" />
+              <span className="crop-corner corner-br" aria-hidden="true" />
+              <button
+                type="button"
+                className="dropzone-button"
+                onClick={openPicker}
+                disabled={isProcessing || isReadingFiles}
+                aria-describedby="upload-rules"
+              >
+                <span className="upload-art" aria-hidden="true">
+                  <span className="ghost-card ghost-back" />
+                  <span className="ghost-card ghost-front"><IconUpload size={28} /></span>
+                </span>
+                <span className="upload-copy">
+                  <strong>{isReadingFiles ? "正在查看图片…" : rows.length > 0 ? "继续添加图片" : "点这里选卡图"}</strong>
+                  <span>{rows.length > 0 ? "可以继续多选，也可以把图片拖进来" : "一次可多选，也可以把图片拖到这里"}</span>
+                </span>
+                {rows.length === 0 && <span className="upload-cta">选择图片 <IconArrowRight size={17} /></span>}
+              </button>
+              <p id="upload-rules" className="upload-rules">
+                <span>JPG · PNG · WebP</span>
+                <span>最多 {LIMITS.maxFiles} 张</span>
+                <span>单张 ≤ {formatBytes(LIMITS.maxFileBytes)}</span>
+              </p>
+            </div>
+
+            {rejected.length > 0 && (
+              <div className="notice notice-warning" role="alert">
+                <div className="notice-icon"><IconAlert size={20} /></div>
+                <div className="notice-body">
+                  <strong>{rejected.length} 个文件没有加入本次排版</strong>
+                  <ul>
+                    {rejected.slice(0, 4).map((item, index) => (
+                      <li key={`${item.name}-${index}`}><span>{item.name}</span>{item.message}</li>
+                    ))}
+                  </ul>
+                  {rejected.length > 4 && <span>另有 {rejected.length - 4} 条提示未展开。</span>}
+                </div>
+                <button type="button" className="icon-button notice-close" onClick={() => setRejected([])} aria-label="关闭文件提示">
+                  <IconX size={17} />
+                </button>
+              </div>
+            )}
+
+            {rows.length > 0 && (
+              <section className="tray" aria-labelledby="tray-title">
+                <div className="tray-head">
+                  <div>
+                    <h2 id="tray-title">已选卡图 <span className="count-badge">{rows.length}</span></h2>
+                    <p>按选择顺序排版，同一张图重复印在相邻位置。</p>
+                  </div>
+                  <button type="button" className="text-button" onClick={resetAll} disabled={isProcessing}>
+                    <IconRefresh size={15} /> 全部清空
+                  </button>
+                </div>
+                <ul className="file-list" aria-label="已选图片与识别结果">
+                  {rows.map((row, index) => (
+                    <li key={row.id} className={`file-row status-${row.status}`}>
+                      <span className="file-index" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+                      <div className="file-thumb">
+                        <img src={row.result?.previewUrl ?? row.previewUrl} alt="" draggable={false} />
+                        {row.status === "failed" && <span className="thumb-failed">×</span>}
+                      </div>
+                      <div className="file-main">
+                        <div className="file-title-line">
+                          <span className="file-name" title={row.name}>{row.name}</span>
+                          <button
+                            type="button"
+                            className="icon-button remove-button"
+                            onClick={() => removeRow(row.id)}
+                            disabled={isProcessing}
+                            aria-label={`移除 ${row.name}`}
+                          >
+                            <IconX size={16} />
+                          </button>
+                        </div>
+                        <div className="file-subline">
+                          <span className={`status-pill pill-${row.status}`}>
+                            {row.status === "processing" && <span className="spinner tiny-spinner" aria-hidden="true" />}
+                            {row.status === "ready" && <IconCheck size={13} />}
+                            {row.status === "cropped" && <IconSpark size={13} />}
+                            {row.status === "failed" && <IconAlert size={13} />}
+                            {STATUS_LABEL[row.status]}
+                          </span>
+                          <span className="file-meta">
+                            {FORMAT_LABEL[row.format]} · {formatBytes(row.size)}
+                            {row.result && ` · ${row.result.card.width}×${row.result.card.height} px`}
+                          </span>
+                        </div>
+                        {row.status === "failed" && row.error && <p className="row-error">{row.error}</p>}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            <section className="settings" aria-labelledby="copies-title">
+              <div className="settings-copy">
+                <p className="section-kicker">打印设置</p>
+                <h2 id="copies-title">每款印几份？</h2>
+                <p>这一批所有卡图使用同一个份数，页数自动往下加。</p>
+              </div>
+              <div className="stepper" role="group" aria-label="每款份数">
+                <button
+                  type="button"
+                  onClick={() => changeCopies(copies - 1)}
+                  disabled={isProcessing || copies <= COPIES.min}
+                  aria-label="减少份数"
+                >
+                  <IconMinus size={22} />
+                </button>
+                <output className="stepper-value" aria-live="polite" aria-label={`每款 ${copies} 份`}>
+                  <strong>{copies}</strong><span>份</span>
+                </output>
+                <button
+                  type="button"
+                  onClick={() => changeCopies(copies + 1)}
+                  disabled={isProcessing || copies >= COPIES.max}
+                  aria-label="增加份数"
+                >
+                  <IconPlus size={22} />
+                </button>
+              </div>
+            </section>
+
+            <div className="consent-row">
+              <label className="check-label">
+                <input
+                  type="checkbox"
+                  checked={agreed}
+                  onChange={(event) => setAgreed(event.target.checked)}
+                  disabled={isProcessing}
+                />
+                <span className="check-box" aria-hidden="true"><IconCheck size={14} /></span>
+                <span>素材由本人合法使用，仅作个人打印。</span>
+              </label>
+              <button type="button" className="inline-link" onClick={() => setShowTerms(true)}>查看使用提示</button>
+            </div>
+
+            <button
+              type="button"
+              className={`generate-button ${isProcessing ? "is-working" : ""} ${outputs ? "has-output" : ""}`}
+              onClick={() => void handleGenerate()}
+              disabled={isProcessing || rows.length === 0 || !agreed}
+            >
+              {isProcessing ? <span className="spinner light-spinner" aria-hidden="true" /> : outputs ? <IconRefresh size={20} /> : <IconSpark size={21} />}
+              <span>
+                {isProcessing
+                  ? progress?.phase === "images"
+                    ? "正在本机识别卡图…"
+                    : progress?.phase === "docx"
+                      ? "正在排版 Word…"
+                      : "正在绘制 PDF…"
+                  : outputs
+                    ? "按当前设置重新生成"
+                    : "开始生成打印稿"}
+              </span>
+              {!isProcessing && <IconArrowRight size={21} className="generate-arrow" />}
+            </button>
+            <p className="under-button">
+              {rows.length === 0
+                ? "先选图片，再勾选确认并生成。"
+                : !agreed
+                  ? "勾选上方确认后即可生成。"
+                  : outputs
+                    ? `${validRows.length} 款 × ${copies} 份 = ${validRows.length * copies} 张，已排成 ${outputs.pages} 页。`
+                    : `${validRows.length} 款 × ${copies} 份 = ${validRows.length * copies} 张，将排成 ${Math.max(previewLayout.length, 0)} 页。`}
+              <span> 图片只留在本机。</span>
+            </p>
+          </section>
+
+          <aside className="inspector" aria-label="印前检查与下载">
+            <div className="inspector-head">
+              <div className="inspector-title">
+                <span className="live-dot" />
+                <span>印前检查</span>
+              </div>
+              <span className="local-chip"><IconShield size={14} /> 仅本机</span>
+            </div>
+
+            {progress && (
+              <div className="progress-card" role="status" aria-live="polite">
+                <div className="progress-top">
+                  <span>{progress.phase === "images"
+                    ? `正在识别第 ${progress.current} / ${progress.total} 张`
+                    : progress.phase === "docx"
+                      ? "正在写入 Word 打印稿"
+                      : "正在绘制 PDF 打印稿"}</span>
+                  {progress.phase === "images" && <strong>{progressPercent}%</strong>}
+                </div>
+                <div
+                  className={`progress-track ${progress.phase === "images" ? "" : "is-indeterminate"}`}
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progress.phase === "images" ? progressPercent : undefined}
+                  aria-label="生成进度"
+                >
+                  <span style={{ width: `${progressPercent}%` }} />
+                </div>
+              </div>
+            )}
+
+            <div className="metrics">
+              <div><span>卡图款数</span><strong>{validRows.length}</strong></div>
+              <div><span>每款份数</span><strong>{copies}</strong></div>
+              <div><span>预计页数</span><strong>{previewLayout.length || "—"}</strong></div>
+            </div>
+
+            <div className="sheet-stage">
+              <div className="sheet-shadow" aria-hidden="true" />
+              <div className={`sheet ${validRows.length === 0 ? "is-empty" : ""}`} aria-label={`第一页打印预览，共 ${previewLayout.length} 页`}>
+                <div className="sheet-grid">
+                  {Array.from({ length: GRID.cols * GRID.rows }, (_, slotIndex) => {
+                    const placement = placementBySlot.get(slotIndex);
+                    const row = placement ? validRows[placement.cardIndex] : undefined;
+                    const source = row ? row.result?.previewUrl ?? row.previewUrl : null;
+                    return (
+                      <div className={`sheet-cell ${row ? "is-filled" : ""}`} key={slotIndex}>
+                        {row && source ? (
+                          <img src={source} alt="" draggable={false} />
+                        ) : (
+                          <span className="ghost-number" aria-hidden="true">{String(slotIndex + 1).padStart(2, "0")}</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="sheet-meta">
+              <span>A4 竖版 · 3 × 3 · 卡位 63 × 88 mm</span>
+              {previewLayout.length > 1 && (
+                <div className="page-switcher" aria-label="切换预览页">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPage(Math.max(0, currentPreviewPage - 1))}
+                    disabled={currentPreviewPage <= 0}
+                    aria-label="上一页预览"
+                  >
+                    <IconArrowLeft size={15} />
+                  </button>
+                  <span>{currentPreviewPage + 1} / {previewLayout.length}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPage(Math.min(previewLayout.length - 1, currentPreviewPage + 1))}
+                    disabled={currentPreviewPage >= previewLayout.length - 1}
+                    aria-label="下一页预览"
+                  >
+                    <IconArrowRight size={15} />
+                  </button>
+                </div>
+              )}
+              {previewLayout.length === 1 && <span>第 1 / 1 页</span>}
+            </div>
+
+            <div className="output-area">
+              {outputs ? (
+                <div className="outputs" aria-live="polite">
+                  <div className="success-line">
+                    <span className="success-mark"><IconCheck size={17} /></span>
+                    <div>
+                      <strong>打印稿已准备好</strong>
+                      <p>{outputs.validCount} 款 × {outputs.copies} 份 · 共 {outputs.placements} 张 · {outputs.pages} 页</p>
+                    </div>
+                  </div>
+                  {failedCount > 0 && (
+                    <p className="skipped-note"><IconAlert size={15} /> 有 {failedCount} 张未采用，没有进入成品。</p>
+                  )}
+                  <div className="download-grid">
+                    <button type="button" className="download-button primary-download" onClick={() => downloadFile(outputs.docx)}>
+                      <span className="download-icon"><IconDoc size={24} /></span>
+                      <span className="download-copy"><strong>下载 Word</strong><small>.docx · {formatBytes(outputs.docx.size)}</small></span>
+                      <IconDownload size={20} />
+                    </button>
+                    <button type="button" className="download-button outline-download" onClick={() => downloadFile(outputs.pdf)}>
+                      <span className="download-icon"><IconDoc size={24} /></span>
+                      <span className="download-copy"><strong>下载 PDF</strong><small>.pdf · {formatBytes(outputs.pdf.size)}</small></span>
+                      <IconDownload size={20} />
+                    </button>
+                  </div>
+                  <p className="save-hint">文件只在这台设备上生成。离开前记得保存好。</p>
+                </div>
+              ) : progress ? (
+                <div className="output-placeholder busy-placeholder">
+                  <span className="spinner" aria-hidden="true" />
+                  <div><strong>请稍等，不要关闭页面</strong><p>正在你的设备上完成全部处理，不会上传图片。</p></div>
+                </div>
+              ) : operationError ? (
+                <div className="output-placeholder error-placeholder" role="alert">
+                  <IconAlert size={22} />
+                  <div><strong>这次没有生成成功</strong><p>{operationError}</p></div>
+                </div>
+              ) : runComplete ? (
+                <div className="output-placeholder error-placeholder" role="alert">
+                  <IconAlert size={22} />
+                  <div><strong>没有可排版的卡图</strong><p>请按红色提示换一张清晰的官方宣传图，或先裁好再上传。</p></div>
+                </div>
+              ) : rows.length === 0 ? (
+                <div className="inspector-help">
+                  <div className="help-icon"><IconSpark size={20} /></div>
+                  <div>
+                    <strong>两个文件，一次准备好</strong>
+                    <p>Word 可以继续编辑，PDF 可以直接按 A4 打印。生成后可在这里分别下载。</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="inspector-help">
+                  <div className="help-icon"><IconCheck size={20} /></div>
+                  <div>
+                    <strong>下一步：生成打印稿</strong>
+                    <p>先看上面的第一页预览。点左侧“开始生成打印稿”，Word 和 PDF 会一起准备好。</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
+
+        <section className="how-it-works" aria-label="使用说明摘要">
+          <div className="how-head">
+            <p className="eyebrow tiny"><span className="eyebrow-line" />一分钟明白</p>
+            <h2>图片进，打印稿出。</h2>
+          </div>
+          <div className="how-grid">
+            <div className="how-step"><span>01</span><div><strong>直接选图</strong><p>成卡按原样用；宣传图自动找卡面。拿不准的标红，不拿错图凑数。</p></div></div>
+            <div className="how-step"><span>02</span><div><strong>只设一个份数</strong><p>默认每款 4 份，1–9 份随你。每页 9 格，装不下就自动加页。</p></div></div>
+            <div className="how-step"><span>03</span><div><strong>保存，去打印</strong><p>拿到 A4、63×88 mm 卡位的 Word 与 PDF，选“实际大小”打印。</p></div></div>
+          </div>
+          <p className="how-note"><IconShield size={15} /> 全程不上传；刷新即清空。本工具只处理，不提供卡图库。</p>
+        </section>
+      </main>
+
+      <footer className="site-footer">
+        <span>卡图打印助手 <span className="dot">·</span> v0.1 本地版</span>
+        <span>为方便打印而做，只为个人合法使用。</span>
+      </footer>
+
+      <TermsDialog open={showTerms} onClose={() => setShowTerms(false)} />
+    </div>
+  );
+}
+
+export default App;

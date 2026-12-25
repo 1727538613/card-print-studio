@@ -1,0 +1,259 @@
+// Real-browser, local-only acceptance flow using the built production site.
+// Start it first:  pnpm build && pnpm preview --port 4173
+// Then:            pnpm test:e2e
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { chromium } from "playwright-core";
+
+const baseUrl = process.env.E2E_URL ?? "http://127.0.0.1:4173/";
+const cwd = process.cwd();
+const fixtures = path.resolve(cwd, "tests", "fixtures");
+const artifacts = path.resolve(cwd, process.env.E2E_OUT ?? "artifacts/e2e");
+const executablePath = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const fixture = (name) => path.join(fixtures, name);
+const allDemos = [
+  "demo-01-sky.png", "demo-02-coral.jpg", "demo-03-gold.webp", "demo-04-violet.png",
+  "demo-05-mint.png", "demo-06-rose.png", "demo-07-indigo.png", "demo-08-sand.png",
+  "demo-09-forest.png", "demo-10-plum.png", "demo-11-slate.png", "demo-12-amber.png",
+];
+const actualPromo = path.resolve(cwd, "..", "素材", "84b8345fdac79bb0892a3f7c189fd11f.jpg");
+const hasActualPromo = existsSync(actualPromo);
+await mkdir(artifacts, { recursive: true });
+const browser = await chromium.launch({ executablePath, headless: true });
+const report = { baseUrl, browser: await browser.version(), hasActualPromo, scenarios: {} };
+
+async function newPage(viewport) {
+  const context = await browser.newContext({ viewport, locale: "zh-CN", acceptDownloads: true, deviceScaleFactor: 1 });
+  const page = await context.newPage();
+  const consoleErrors = [];
+  const pageErrors = [];
+  const requests = [];
+  page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
+  page.on("pageerror", (error) => pageErrors.push(String(error)));
+  page.on("request", (request) => requests.push({ method: request.method(), url: request.url(), type: request.resourceType() }));
+  return { context, page, consoleErrors, pageErrors, requests };
+}
+
+async function open(page) {
+  await page.goto(baseUrl, { waitUntil: "networkidle" });
+  await page.waitForTimeout(1050);
+}
+
+async function saveDownload(page, buttonName, fileName) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator(buttonName === "下载 Word" ? "button.primary-download" : "button.outline-download").click(),
+  ]);
+  const destination = path.join(artifacts, fileName);
+  await download.saveAs(destination);
+  return { suggestedFilename: download.suggestedFilename(), destination };
+}
+
+async function expectNoPageErrors(name, errors) {
+  assert.deepEqual(errors.pageErrors, [], `${name}: page errors`);
+  assert.deepEqual(errors.consoleErrors, [], `${name}: console errors`);
+}
+
+try {
+  // ── Scenario 1: phone viewport, mixed inputs, real promo, failure, downloads, privacy, refresh ──
+  {
+    const vp = { width: 390, height: 844 };
+    const { context, page, consoleErrors, pageErrors, requests } = await newPage(vp);
+    await open(page);
+    assert.equal(await page.title(), "卡图打印助手 · 把卡图排成 A4 打印稿");
+    assert.equal(await page.locator("h1").innerText(), "选好图，\n直接出打印稿。");
+    assert.equal(await page.locator(".generate-button").isDisabled(), true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    assert.equal(await page.evaluate(async () => (await indexedDB.databases()).length), 0);
+
+    const baseline = requests.filter((r) => r.url.startsWith("http")).length;
+    await page.getByRole("button", { name: "使用提示", exact: true }).first().click();
+    await page.getByRole("dialog").waitFor();
+    assert.match(await page.getByRole("dialog").innerText(), /不上传到服务器/);
+    assert.match(await page.getByRole("dialog").innerText(), /仅用于个人合法打印/);
+    await page.screenshot({ path: path.join(artifacts, "mobile-terms.png"), fullPage: false });
+    await page.getByRole("button", { name: "我知道了", exact: true }).click();
+    assert.equal(await page.getByRole("dialog").count(), 0);
+
+    const mixedFiles = [fixture("demo-01-sky.png"), fixture("demo-02-coral.jpg"), fixture("demo-03-gold.webp"), fixture("promo-demo.jpg"), fixture("unrelated.jpg")];
+    if (hasActualPromo) mixedFiles.push(actualPromo);
+    await page.locator("#card-files").setInputFiles(mixedFiles);
+    await page.locator(".file-row").nth(mixedFiles.length - 1).waitFor();
+    assert.equal(await page.locator(".file-row").count(), mixedFiles.length);
+    assert.equal(await page.locator(".status-pill", { hasText: "待生成" }).count(), mixedFiles.length);
+
+    // A browser file picker can bypass `accept`; the app must reject by content.
+    await page.locator("#card-files").setInputFiles([
+      { name: "fake-card.jpg", mimeType: "image/jpeg", buffer: Buffer.from("GIF89a-not-really-a-jpeg") },
+    ]);
+    await page.locator(".notice-warning").waitFor();
+    assert.match(await page.locator(".notice-warning").innerText(), /1 个文件没有加入本次排版/);
+    assert.match(await page.locator(".notice-warning").innerText(), /暂不支持这种格式/);
+    assert.equal(await page.locator(".file-row").count(), mixedFiles.length);
+    await page.locator(".notice-close").click();
+    assert.equal(await page.locator(".notice-warning").count(), 0);
+    await page.screenshot({ path: path.join(artifacts, "mobile-selected.png"), fullPage: true });
+
+    await page.locator(".check-label").click();
+    assert.equal(await page.locator(".generate-button").isEnabled(), true);
+    assert.equal(await page.locator(".under-button").innerText().then((s) => s.includes(`将排成 ${Math.ceil(mixedFiles.length * 4 / 9)} 页`)), true);
+    await page.locator(".generate-button").click();
+    await page.locator(".outputs").waitFor({ state: "visible", timeout: 90_000 });
+    await page.waitForTimeout(450);
+
+    const expectedValid = 4 + (hasActualPromo ? 1 : 0); // three finished demos + synthetic promo (+ real promo)
+    const expectedPlacements = expectedValid * 4;
+    const expectedPages = Math.ceil(expectedPlacements / 9);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), [String(expectedValid), "4", String(expectedPages)]);
+    const rows = await page.locator(".file-row").allInnerTexts();
+    assert.match(rows[0], /整卡可用/);
+    assert.match(rows[1], /整卡可用/);
+    assert.match(rows[2], /整卡可用/);
+    assert.match(rows[3], /已裁出卡面/);
+    assert.match(rows[3], /471×656 px/);
+    assert.match(rows[4], /未采用/);
+    assert.match(rows[4], /未识别到完整卡片，请先裁好再上传/);
+    if (hasActualPromo) {
+      assert.match(rows[5], /已裁出卡面/);
+      assert.match(rows[5], /387×540 px/);
+    }
+    assert.match(await page.locator(".outputs").innerText(), new RegExp(`${expectedValid} 款 × 4 份 · 共 ${expectedPlacements} 张 · ${expectedPages} 页`));
+    assert.match(await page.locator(".skipped-note").innerText(), /有 1 张未采用/);
+    assert.equal(await page.locator(".sheet-cell.is-filled").count(), 9);
+    for (let p = 2; p <= expectedPages; p += 1) {
+      await page.getByRole("button", { name: "下一页预览", exact: true }).click();
+      assert.match(await page.locator(".sheet-meta").innerText(), new RegExp(`${p} / ${expectedPages}`));
+      const filled = Math.min(9, expectedPlacements - (p - 1) * 9);
+      assert.equal(await page.locator(".sheet-cell.is-filled").count(), filled);
+    }
+    await page.getByRole("button", { name: "上一页预览", exact: true }).click();
+    await page.screenshot({ path: path.join(artifacts, "mobile-results.png"), fullPage: true });
+    await page.screenshot({ path: path.join(artifacts, "mobile-results-viewport.png"), fullPage: false });
+
+    const docx = await saveDownload(page, "下载 Word", "mixed-batch.docx");
+    const pdf = await saveDownload(page, "下载 PDF", "mixed-batch.pdf");
+    assert.match(docx.suggestedFilename, new RegExp(`^卡图打印_A4_${expectedValid}款x4份_${expectedPages}页\\.docx$`));
+    assert.match(pdf.suggestedFilename, new RegExp(`^卡图打印_A4_${expectedValid}款x4份_${expectedPages}页\\.pdf$`));
+
+    const httpRequestsAfterLoad = requests.filter((r) => r.url.startsWith("http")).slice(baseline);
+    assert.deepEqual(httpRequestsAfterLoad, [], "no network traffic after page load (uploads/exports must stay local)");
+    const storageState = await page.evaluate(async () => ({
+      local: Object.keys(localStorage), session: Object.keys(sessionStorage),
+      cookies: document.cookie, dbs: (await indexedDB.databases()).map((d) => d.name),
+    }));
+    assert.deepEqual(storageState, { local: [], session: [], cookies: "", dbs: [] });
+    await expectNoPageErrors("mixed mobile", { consoleErrors, pageErrors });
+
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForTimeout(1050);
+    assert.equal(await page.locator(".file-row").count(), 0);
+    assert.equal(await page.locator(".outputs").count(), 0);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["0", "4", "—"]);
+    report.scenarios.mixedMobile = {
+      viewport: vp, acceptedFiles: mixedFiles.length, validDesigns: expectedValid, placements: expectedPlacements,
+      pages: expectedPages, croppedRealTo: hasActualPromo ? "387×540" : "not included", rejected: 1,
+      downloads: [docx.suggestedFilename, pdf.suggestedFilename], networkRequestsAfterLoad: 0, storageAfterRefresh: storageState, consoleErrors, pageErrors,
+    };
+    console.log("PASS scenario 1 mixed mobile", report.scenarios.mixedMobile);
+    await context.close();
+  }
+
+  // ── Scenario 2: desktop, the full 12-design print run, copies setting, reset ──
+  {
+    const vp = { width: 1440, height: 1000 };
+    const { context, page, consoleErrors, pageErrors, requests } = await newPage(vp);
+    await open(page);
+    await page.screenshot({ path: path.join(artifacts, "desktop-empty.png"), fullPage: true });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    const baseline = requests.length;
+    await page.locator("#card-files").setInputFiles(allDemos.map(fixture));
+    await page.locator(".file-row").nth(11).waitFor();
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["12", "4", "6"]);
+    await page.screenshot({ path: path.join(artifacts, "desktop-selected.png"), fullPage: true });
+    await page.locator(".check-label").click();
+    await page.locator(".generate-button").click();
+    await page.locator(".outputs").waitFor({ state: "visible", timeout: 90_000 });
+    await page.waitForTimeout(500);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["12", "4", "6"]);
+    assert.match(await page.locator(".success-line").innerText(), /12 款 × 4 份 · 共 48 张 · 6 页/);
+    assert.equal(await page.locator(".status-pill", { hasText: "整卡可用" }).count(), 12);
+    for (let p = 2; p <= 6; p += 1) {
+      await page.getByRole("button", { name: "下一页预览", exact: true }).click();
+      assert.match(await page.locator(".sheet-meta").innerText(), new RegExp(`${p} / 6`));
+    }
+    assert.equal(await page.locator(".sheet-cell.is-filled").count(), 3);
+    await page.getByRole("button", { name: "上一页预览", exact: true }).click();
+    await page.screenshot({ path: path.join(artifacts, "desktop-results.png"), fullPage: true });
+    const docx = await saveDownload(page, "下载 Word", "twelve-designs-4copies.docx");
+    const pdf = await saveDownload(page, "下载 PDF", "twelve-designs-4copies.pdf");
+    assert.match(docx.suggestedFilename, /^卡图打印_A4_12款x4份_6页\.docx$/);
+    assert.match(pdf.suggestedFilename, /^卡图打印_A4_12款x4份_6页\.pdf$/);
+    assert.deepEqual(requests.slice(baseline).filter((r) => r.url.startsWith("http")), []);
+
+    // Changing the setting must invalidate old download links and update preview/page math.
+    await page.getByRole("button", { name: "增加份数", exact: true }).click();
+    assert.equal(await page.locator(".outputs").count(), 0);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["12", "5", "7"]);
+    assert.equal(await page.locator(".generate-button").isEnabled(), true);
+    // Already-recognised cards do not need re-cropping; export uses the new setting.
+    await page.locator(".generate-button").click();
+    await page.locator(".outputs").waitFor({ state: "visible", timeout: 90_000 });
+    assert.match(await page.locator(".success-line").innerText(), /12 款 × 5 份 · 共 60 张 · 7 页/);
+    await page.getByRole("button", { name: "全部清空", exact: true }).click();
+    assert.equal(await page.locator(".file-row").count(), 0);
+    assert.equal(await page.locator(".outputs").count(), 0);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["0", "4", "—"]);
+    await expectNoPageErrors("12 designs desktop", { consoleErrors, pageErrors });
+    report.scenarios.fullReferenceRun = {
+      viewport: vp, validDesigns: 12, firstRun: { copies: 4, placements: 48, pages: 6 },
+      secondRunAfterSettingChange: { copies: 5, placements: 60, pages: 7 },
+      downloads: [docx.suggestedFilename, pdf.suggestedFilename], networkRequestsAfterLoad: 0, consoleErrors, pageErrors,
+    };
+    console.log("PASS scenario 2 twelve designs × four", report.scenarios.fullReferenceRun);
+    await context.close();
+  }
+
+  // ── Scenario 3: copies upper/lower bounds and copies=9 export ──
+  {
+    const vp = { width: 390, height: 844 };
+    const { context, page, consoleErrors, pageErrors } = await newPage(vp);
+    await open(page);
+    await page.locator("#card-files").setInputFiles(allDemos.slice(0, 3).map(fixture));
+    await page.locator(".file-row").nth(2).waitFor();
+    for (let i = 0; i < 6; i += 1) {
+      const down = page.getByRole("button", { name: "减少份数", exact: true });
+      if (await down.isEnabled()) await down.click();
+    }
+    assert.equal(await page.locator(".stepper-value strong").innerText(), "1");
+    assert.equal(await page.getByRole("button", { name: "减少份数", exact: true }).isDisabled(), true);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["3", "1", "1"]);
+    for (let i = 0; i < 8; i += 1) {
+      const up = page.getByRole("button", { name: "增加份数", exact: true });
+      if (await up.isEnabled()) await up.click();
+    }
+    assert.equal(await page.locator(".stepper-value strong").innerText(), "9");
+    assert.equal(await page.getByRole("button", { name: "增加份数", exact: true }).isDisabled(), true);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["3", "9", "3"]);
+    await page.locator(".check-label").click();
+    await page.locator(".generate-button").click();
+    await page.locator(".outputs").waitFor({ state: "visible", timeout: 90_000 });
+    assert.match(await page.locator(".success-line").innerText(), /3 款 × 9 份 · 共 27 张 · 3 页/);
+    await page.screenshot({ path: path.join(artifacts, "mobile-nine-copies.png"), fullPage: true });
+    const docx = await saveDownload(page, "下载 Word", "three-designs-9copies.docx");
+    const pdf = await saveDownload(page, "下载 PDF", "three-designs-9copies.pdf");
+    assert.match(docx.suggestedFilename, /^卡图打印_A4_3款x9份_3页\.docx$/);
+    assert.match(pdf.suggestedFilename, /^卡图打印_A4_3款x9份_3页\.pdf$/);
+    await expectNoPageErrors("copies bounds", { consoleErrors, pageErrors });
+    report.scenarios.copiesBounds = {
+      viewport: vp, lowerBound: 1, upperBound: 9, exported: { designs: 3, copies: 9, placements: 27, pages: 3 },
+      downloads: [docx.suggestedFilename, pdf.suggestedFilename], consoleErrors, pageErrors,
+    };
+    console.log("PASS scenario 3 copies 1–9", report.scenarios.copiesBounds);
+    await context.close();
+  }
+} finally {
+  await browser.close();
+  await writeFile(path.join(artifacts, "report.json"), JSON.stringify(report, null, 2), "utf8");
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tsbuildinfo
+playwright-report/
+test-results/
+artifacts/
+.private-samples/
+.env
+.env.*
+!.env.example
