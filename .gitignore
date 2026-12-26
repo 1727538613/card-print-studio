@@ -4,6 +4,8 @@ dist/
 playwright-report/
 test-results/
 artifacts/
+__pycache__/
+*.pyc
 .netlify/
 .private-samples/
 .env
