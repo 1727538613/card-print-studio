@@ -74,6 +74,8 @@ export const PORTRAIT_RULES = {
   refineMinCoherence: 0.8,
   refineMinAspectGain: 0.001,
   refineGoodAspectTolerance: 0.005,
+  /** A card on a soft outer glow has no sharp line; tighten at half-height. */
+  softHaloMaxGradient: 24,
 } as const;
 
 interface BoxCandidate {
@@ -364,6 +366,199 @@ function lumaPlane(image: PortraitImage): Float32Array {
     luminance[pixel] = 0.2126 * data[offset] + 0.7152 * data[offset + 1] + 0.0722 * data[offset + 2];
   }
   return luminance;
+}
+
+/**
+ * Fine alignment on the original-resolution pixels after a downscaled
+ * screenshot was analysed. Analysis is deliberately performed at <=1280px,
+ * but rounding one analysis boundary back to a 1920/1080 or 1080×2400 source
+ * can leave a 1–5px margin (or trim it). Search a narrow window around each
+ * mapped side for the actual high-contrast outline. The threshold is relative
+ * to the strongest line in that window, and the outermost qualifying line is
+ * used so an inner decorative frame cannot beat the true outer border.
+ */
+export function alignScreenshotBoxToPixels(image: PortraitImage, approximate: PortraitBox): PortraitBox {
+  const { width, height } = image;
+  if (width < 32 || height < 32 || approximate.width < 32 || approximate.height < 32) return approximate;
+  const luminance = lumaPlane(image);
+  const right = approximate.x + approximate.width;
+  const bottom = approximate.y + approximate.height;
+  const marginX = Math.max(4, Math.round(approximate.width * 0.055));
+  const marginY = Math.max(4, Math.round(approximate.height * 0.055));
+  const rowStart = Math.max(0, approximate.y + marginY);
+  const rowEnd = Math.min(height, bottom - marginY);
+  const colStart = Math.max(0, approximate.x + marginX);
+  const colEnd = Math.min(width, right - marginX);
+  if (rowEnd - rowStart < 16 || colEnd - colStart < 16) return approximate;
+  const vertical = (boundary: number) => {
+    let sum = 0;
+    for (let y = rowStart; y < rowEnd; y += 1) {
+      const row = y * width;
+      sum += Math.abs(luminance[row + boundary] - luminance[row + boundary - 1]);
+    }
+    return sum / (rowEnd - rowStart);
+  };
+  const horizontal = (boundary: number) => {
+    let sum = 0;
+    const lower = boundary * width;
+    const upper = (boundary - 1) * width;
+    for (let x = colStart; x < colEnd; x += 1) sum += Math.abs(luminance[lower + x] - luminance[upper + x]);
+    return sum / (colEnd - colStart);
+  };
+  const radiusX = Math.max(6, Math.round(approximate.width * 0.035));
+  const radiusY = Math.max(6, Math.round(approximate.height * 0.032));
+  const choose = (
+    center: number,
+    radius: number,
+    limit: number,
+    score: (boundary: number) => number,
+    direction: -1 | 1,
+  ): number => {
+    // A full-bleed card legitimately touches the image border. There is no
+    // silhouette line to find there, so never snap that side to interior art.
+    if (center <= 0 || center >= limit) return center;
+    const values: Array<{ boundary: number; score: number }> = [];
+    let maximum = 0;
+    for (let boundary = Math.max(1, center - radius); boundary <= Math.min(limit - 1, center + radius); boundary += 1) {
+      const value = score(boundary);
+      values.push({ boundary, score: value });
+      if (value > maximum) maximum = value;
+    }
+    if (maximum < 4) return center;
+    // Require at least half the strongest line in the window. Then keep the
+    // outermost such line: outer silhouette, not an inner art border.
+    const qualifying = values.filter(({ score: value }) => value >= Math.max(4, maximum * 0.5));
+    if (qualifying.length === 0) return center;
+    qualifying.sort((a, b) => a.boundary - b.boundary);
+    return direction < 0 ? qualifying[0].boundary : qualifying[qualifying.length - 1].boundary;
+  };
+  const left = choose(approximate.x, radiusX, width, vertical, -1);
+  const rightEdge = choose(right, radiusX, width, vertical, 1);
+  const top = choose(approximate.y, radiusY, height, horizontal, -1);
+  const bottomEdge = choose(bottom, radiusY, height, horizontal, 1);
+  const box = { x: left, y: top, width: rightEdge - left, height: bottomEdge - top };
+  if (box.width < 32 || box.height < 32) return approximate;
+  const aspect = box.width / box.height;
+  if (aspect < PORTRAIT_RULES.cardAspectMin || aspect > PORTRAIT_RULES.cardAspectMax) return approximate;
+  return box;
+}
+
+/**
+ * Tighten a card whose edge is a broad white glow instead of a crisp outline.
+ * The colour component includes the low-opacity tail of that glow, leaving a
+ * dark halo inside the crop. All four sides must be soft: if any side has a
+ * sharp line (>24 mean gradient) it is a normal outlined card and is left to
+ * the crisp alignment above. For a soft card, find baseline (outside) and
+ * plateau (inside rim brightness) averaged along the straight part of each
+ * side, then move each edge inward to the half-height crossing. That removes
+ * only the faint outer tail and keeps the whole bright card border.
+ */
+export function tightenSoftHaloBoxToPixels(image: PortraitImage, approximate: PortraitBox): PortraitBox {
+  const { width, height } = image;
+  if (width < 64 || height < 64) return approximate;
+  const luminance = lumaPlane(image);
+  const right = approximate.x + approximate.width;
+  const bottom = approximate.y + approximate.height;
+  const profiles = sideProfiles(luminance, width, height, approximate);
+  // Detect softness only very near the candidate boundary. Background UI
+  // ornaments further away can have sharp gradients but are not the card edge.
+  const nearX = Math.max(8, Math.round(approximate.width * 0.035));
+  const nearY = Math.max(8, Math.round(approximate.height * 0.03));
+  const strongest = (profile: Float32Array, center: number, radius: number) => {
+    let maximum = 0;
+    for (let k = Math.max(1, center - radius); k <= Math.min(profile.length - 2, center + radius); k += 1) {
+      if (profile[k] > maximum) maximum = profile[k];
+    }
+    return maximum;
+  };
+  if (
+    Math.max(
+      strongest(profiles.vertical, approximate.x, nearX),
+      strongest(profiles.vertical, right, nearX),
+      strongest(profiles.horizontal, approximate.y, nearY),
+      strongest(profiles.horizontal, bottom, nearY),
+    ) > PORTRAIT_RULES.softHaloMaxGradient
+  ) {
+    return approximate;
+  }
+  const marginX = Math.max(3, Math.round(approximate.width * 0.06));
+  const marginY = Math.max(3, Math.round(approximate.height * 0.06));
+  const rowStart = approximate.y + marginY;
+  const rowEnd = bottom - marginY;
+  const columnStart = approximate.x + marginX;
+  const columnEnd = right - marginX;
+  const column = new Float32Array(width);
+  const row = new Float32Array(height);
+  for (let x = 0; x < width; x += 1) {
+    let sum = 0;
+    for (let y = rowStart; y < rowEnd; y += 1) sum += luminance[y * width + x];
+    column[x] = sum / Math.max(1, rowEnd - rowStart);
+  }
+  for (let y = 0; y < height; y += 1) {
+    let sum = 0;
+    for (let x = columnStart; x < columnEnd; x += 1) sum += luminance[y * width + x];
+    row[y] = sum / Math.max(1, columnEnd - columnStart);
+  }
+  const radiusX = Math.max(8, Math.round(approximate.width * 0.05));
+  const radiusY = Math.max(8, Math.round(approximate.height * 0.05));
+  // For left/top, inside pixels are at boundary index k; for right/bottom
+  // they are at k-1. Baseline is the median of the outer half of the broad
+  // search window, so a few unrelated bright UI rows cannot bias it. Plateau
+  // is the brightest averaged line on the inner side (the white card rim).
+  const tighten = (
+    values: Float32Array,
+    center: number,
+    radius: number,
+    scanRadius: number,
+    outsideFirst: boolean,
+  ): number | null => {
+    const lo = Math.max(1, center - radius);
+    const hi = Math.min(values.length - 2, center + radius);
+    const scanLo = Math.max(lo, center - scanRadius);
+    const scanHi = Math.min(hi, center + scanRadius);
+    if (hi - lo < 8) return null;
+    let plateau = 0;
+    const insideAt = (k: number) => (outsideFirst ? values[k] : values[k - 1]);
+    const outsideAt = (k: number) => (outsideFirst ? values[k - 1] : values[k]);
+    const background: number[] = [];
+    if (outsideFirst) {
+      for (let i = lo; i < center; i += 1) background.push(values[i]);
+      for (let k = lo + 1; k <= hi; k += 1) plateau = Math.max(plateau, insideAt(k));
+    } else {
+      for (let i = center + 1; i <= hi; i += 1) background.push(values[i]);
+      for (let k = hi; k >= lo; k -= 1) plateau = Math.max(plateau, insideAt(k));
+    }
+    if (background.length < 4) return null;
+    background.sort((a, b) => a - b);
+    const middleIndex = Math.floor(background.length / 2);
+    const baseline = background.length % 2 === 0
+      ? (background[middleIndex - 1] + background[middleIndex]) / 2
+      : background[middleIndex];
+    const middle = (baseline + plateau) / 2;
+    if (plateau - baseline < 24) return null;
+    if (outsideFirst) {
+      for (let k = scanLo; k <= scanHi; k += 1) {
+        if (insideAt(k) >= middle && outsideAt(k) < middle) return k;
+      }
+    } else {
+      for (let k = scanHi; k >= scanLo; k -= 1) {
+        if (insideAt(k) >= middle && outsideAt(k) < middle) return k;
+      }
+    }
+    return null;
+  };
+  const left = tighten(column, approximate.x, radiusX, nearX, true);
+  const top = tighten(row, approximate.y, radiusY, nearY, true);
+  const rightEdge = tighten(column, right, radiusX, nearX, false);
+  const bottomEdge = tighten(row, bottom, radiusY, nearY, false);
+  if (left === null || top === null || rightEdge === null || bottomEdge === null) return approximate;
+  if (left < approximate.x || top < approximate.y || rightEdge > right || bottomEdge > bottom) return approximate;
+  const widthNew = rightEdge - left;
+  const heightNew = bottomEdge - top;
+  if (widthNew < 32 || heightNew < 32) return approximate;
+  const aspect = widthNew / heightNew;
+  if (aspect < PORTRAIT_RULES.cardAspectMin || aspect > PORTRAIT_RULES.cardAspectMax) return approximate;
+  return { x: left, y: top, width: widthNew, height: heightNew };
 }
 
 interface SideProfiles {

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { detectCardCrop, type CropBox, type RgbaImage } from "../src/lib/detect";
-import { findEdgeSpanningScreenshotCard, findPortraitScreenshotCard } from "../src/lib/portrait-detect";
+import {
+  alignScreenshotBoxToPixels,
+  findEdgeSpanningScreenshotCard,
+  findPortraitScreenshotCard,
+  tightenSoftHaloBoxToPixels,
+} from "../src/lib/portrait-detect";
 
 type Palette = "dark-card-on-pastel" | "bright-card-on-purple";
 
@@ -161,6 +166,76 @@ describe("portrait screenshot card finder", () => {
     expect(detected.ok).toBe(true);
     if (detected.ok) expect(detected.box).toEqual({ x: 0, y: top, width, height: cardHeight });
   }, 15_000);
+
+  it("snaps a rounded screenshot box to the exact original border pixels", () => {
+    const width = 600;
+    const height = 900;
+    const card = { x: 60, y: 120, width: 400, height: 560 };
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let value = 40;
+        const right = card.x + card.width;
+        const bottom = card.y + card.height;
+        if (x >= card.x && x < right && y >= card.y && y < bottom) {
+          const depth = Math.min(x - card.x, right - 1 - x, y - card.y, bottom - 1 - y);
+          // A bright outer rim surrounds a sharper dark decorative line. The
+          // outer silhouette must win even though the inner line is stronger.
+          value = depth < 7 || depth >= 10 ? 225 : 5;
+        }
+        setPixel(rgba, width, x, y, value, value, value);
+      }
+    }
+    const rounded = { x: 56, y: 116, width: 411, height: 568 };
+    const aligned = alignScreenshotBoxToPixels({ width, height, data: rgba }, rounded);
+    expect(aligned).toEqual(card);
+    // Filling the outer rim to the image edge must not snap to interior art.
+    const fullBleed = alignScreenshotBoxToPixels({ width, height, data: rgba }, { ...card, x: 0, width });
+    expect(fullBleed.x).toBe(0);
+    expect(fullBleed.width).toBe(width);
+  });
+
+  it("trims only the faint tail of a soft glow at half border brightness", () => {
+    const width = 360;
+    const height = 500;
+    const actual = { x: 70, y: 100, width: 240, height: 336 };
+    const approximate = { x: 62, y: 92, width: 256, height: 352 };
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    const values = new Uint8ClampedArray(width * height);
+    values.fill(50);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const insideY = y >= actual.y && y < actual.y + actual.height;
+        const insideX = x >= actual.x && x < actual.x + actual.width;
+        if (insideX && insideY) {
+          values[y * width + x] = 230;
+        } else if (insideY && x >= approximate.x && x < approximate.x + approximate.width) {
+          // A smooth eight-pixel glow ramp: 20 luma per step, reaching the
+          // 230 plateau exactly at the observed bright boundary.
+          const step = x < actual.x ? x - approximate.x : approximate.x + approximate.width - 1 - x;
+          values[y * width + x] = 70 + step * 20;
+        } else if (insideX && y >= approximate.y && y < approximate.y + approximate.height) {
+          const step = y < actual.y ? y - approximate.y : approximate.y + approximate.height - 1 - y;
+          values[y * width + x] = 70 + step * 20;
+        } else if (
+          (x >= 20 && x <= 24 && y >= approximate.y && y < approximate.y + approximate.height)
+          || (y >= 20 && y <= 24 && x >= approximate.x && x < approximate.x + approximate.width)
+        ) {
+          // Sharp UI ornaments lie outside the near-edge softness test. They
+          // must not be mistaken for a crisp card border or bias the baseline.
+          values[y * width + x] = 180;
+        }
+      }
+    }
+    for (let pixel = 0, offset = 0; pixel < values.length; pixel += 1, offset += 4) {
+      setPixel(rgba, width, pixel % width, Math.floor(pixel / width), values[pixel], values[pixel], values[pixel]);
+    }
+    // With a 50 background, 230 plateau and 20/step ramp, half height is 140:
+    // four steps inside each coarse side. It keeps the bright rim and removes
+    // only the lower half of the glow tail.
+    expect(tightenSoftHaloBoxToPixels({ width, height, data: rgba }, approximate))
+      .toEqual({ x: 66, y: 96, width: 248, height: 344 });
+  });
 
   it("rejects a flat coloured panel with card-like proportions", () => {
     const width = 420;
