@@ -13,6 +13,8 @@ import {
   IconCheck,
   IconDoc,
   IconDownload,
+  IconBilibili,
+  IconGitHub,
   IconMinus,
   IconPlus,
   IconRefresh,
@@ -38,6 +40,10 @@ import {
 } from "./lib/spec";
 import { screenCandidates, type CandidateFile, type RejectedCandidate } from "./lib/validation";
 import "./styles.css";
+
+const VIDEO_URL = "https://www.bilibili.com/video/BV1AeSEziE6E?vd_source=c8d718442e2dd0729075ec83c07e3a06";
+const BILIBILI_ACCOUNT_URL = "https://space.bilibili.com/344247501";
+const GITHUB_ACCOUNT_URL = "https://github.com/1727538613";
 
 type RowStatus = "pending" | "processing" | "ready" | "cropped" | "failed";
 
@@ -789,8 +795,47 @@ function App() {
 
       </main>
 
+      <section className="video-resource" aria-labelledby="video-title">
+        <a
+          className="video-cover"
+          href={VIDEO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="在哔哩哔哩观看：手机一键完成tcg打印排版"
+        >
+          <img
+            src="./brand/video-cover.jpg"
+            width={1920}
+            height={1080}
+            decoding="async"
+            alt="视频封面：卡图打印助手把多张卡图自动排成 A4，Word 和 PDF 都能下载"
+          />
+        </a>
+        <div className="video-copy">
+          <p className="video-kicker">视频演示 <span>·</span> 哔哩哔哩</p>
+          <h2 className="video-title" id="video-title">
+            <a href={VIDEO_URL} target="_blank" rel="noopener noreferrer">
+              手机一键完成tcg打印排版
+              <IconArrowRight size={18} />
+            </a>
+          </h2>
+          <div className="creator-links" aria-label="作者账号">
+            <a className="creator-button" href={BILIBILI_ACCOUNT_URL} target="_blank" rel="noopener noreferrer">
+              <IconBilibili size={17} />
+              <span>B站账号</span>
+              <span className="creator-name">不__之身</span>
+            </a>
+            <a className="creator-button" href={GITHUB_ACCOUNT_URL} target="_blank" rel="noopener noreferrer">
+              <IconGitHub size={17} />
+              <span>GitHub账号</span>
+              <span className="creator-name creator-id">1727538613</span>
+            </a>
+          </div>
+        </div>
+      </section>
+
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.3.1</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.4.0</span>
         <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>仅作个人合法打印</span>
       </footer>
 

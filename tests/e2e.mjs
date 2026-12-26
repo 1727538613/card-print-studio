@@ -317,6 +317,88 @@ try {
     console.log("PASS scenario 4 portrait screenshot", report.scenarios.portraitScreenshot);
     await context.close();
   }
+
+  // ── Scenario 5: tutorial video cover and creator account links ──
+  {
+    const expectedLinks = [
+      "https://www.bilibili.com/video/BV1AeSEziE6E?vd_source=c8d718442e2dd0729075ec83c07e3a06",
+      "https://www.bilibili.com/video/BV1AeSEziE6E?vd_source=c8d718442e2dd0729075ec83c07e3a06",
+      "https://space.bilibili.com/344247501",
+      "https://github.com/1727538613",
+    ];
+    const vp = { width: 390, height: 844 };
+    const { context, page, consoleErrors, pageErrors, requests } = await newPage(vp);
+    await open(page);
+    const baseline = requests.filter((r) => r.url.startsWith("http")).length;
+    const resource = page.locator(".video-resource");
+    await resource.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    const layout = await resource.evaluate((element) => {
+      const image = element.querySelector("img");
+      const box = element.getBoundingClientRect();
+      return {
+        pageOverflow: document.documentElement.scrollWidth - innerWidth,
+        box: { width: Math.round(box.width), height: Math.round(box.height) },
+        image: { complete: image.complete, width: image.naturalWidth, height: image.naturalHeight },
+        links: [...element.querySelectorAll("a")].map((link) => ({
+          text: link.getAttribute("aria-label") ?? link.innerText.replaceAll("\n", " ").trim(),
+          href: link.href,
+          target: link.target,
+          rel: link.rel,
+        })),
+      };
+    });
+    assert.equal(layout.pageOverflow, 0);
+    assert.equal(layout.box.width, 358);
+    assert.deepEqual(layout.image, { complete: true, width: 1920, height: 1080 });
+    assert.equal(layout.links.length, expectedLinks.length);
+    assert.deepEqual(layout.links.map((link) => link.href), expectedLinks);
+    for (const link of layout.links) {
+      assert.equal(link.target, "_blank");
+      assert.match(link.rel, /noopener/);
+      assert.match(link.rel, /noreferrer/);
+    }
+    assert.match(layout.links[0].text, /在哔哩哔哩观看/);
+    assert.match(layout.links[1].text, /手机一键完成tcg打印排版/);
+    assert.match(layout.links[2].text, /B站账号.*不__之身/);
+    assert.match(layout.links[3].text, /GitHub账号.*1727538613/);
+    await page.screenshot({ path: path.join(artifacts, "mobile-video-footer.png"), fullPage: true });
+    await resource.screenshot({ path: path.join(artifacts, "mobile-video-resource.png") });
+    assert.deepEqual(requests.filter((r) => r.url.startsWith("http")).slice(baseline), [], "the cover must load before interaction and add no request later");
+
+    // A real click on each link opens a new tab at the intended account/video.
+    // Mock only the external destination response so this local test stays
+    // deterministic and never depends on Bilibili/GitHub being reachable.
+    await context.route(/^https:\/\//, (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>external destination</title>ok" }));
+    for (let index = 0; index < expectedLinks.length; index += 1) {
+      const [popup] = await Promise.all([
+        context.waitForEvent("page"),
+        page.locator(".video-resource a").nth(index).click(),
+      ]);
+      await popup.waitForURL(expectedLinks[index], { waitUntil: "domcontentloaded" });
+      assert.equal(popup.url(), expectedLinks[index]);
+      await popup.close();
+    }
+    await expectNoPageErrors("video and creator links", { consoleErrors, pageErrors });
+
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await resource.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(150);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await resource.screenshot({ path: path.join(artifacts, "desktop-video-resource.png") });
+    assert.equal(await page.locator(".video-title a").first().evaluate((link) => getComputedStyle(link).fontSize), "26px");
+    report.scenarios.videoLinks = {
+      viewport: vp,
+      links: layout.links.map(({ text, href }) => ({ text, href })),
+      cover: { source: "./brand/video-cover.jpg", naturalSize: "1920×1080" },
+      newTabClickTargets: expectedLinks,
+      screenshots: ["mobile-video-footer.png", "mobile-video-resource.png", "desktop-video-resource.png"],
+      consoleErrors,
+      pageErrors,
+    };
+    console.log("PASS scenario 5 video cover and creator links", report.scenarios.videoLinks);
+    await context.close();
+  }
 } finally {
   await browser.close();
   await writeFile(path.join(artifacts, "report.json"), JSON.stringify(report, null, 2), "utf8");
