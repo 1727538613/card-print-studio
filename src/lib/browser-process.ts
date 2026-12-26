@@ -121,14 +121,25 @@ export async function processImageFile(
     if (!detected.ok) return { ok: false, message: REJECTED_CARD_MESSAGE };
     const inverseX = sourceWidth / aw;
     const inverseY = sourceHeight / ah;
-    box = {
-      x: Math.max(0, Math.round(detected.box.x * inverseX)),
-      y: Math.max(0, Math.round(detected.box.y * inverseY)),
-      width: 0,
-      height: 0,
-    };
-    box.width = Math.min(sourceWidth - box.x, Math.round(detected.box.width * inverseX));
-    box.height = Math.min(sourceHeight - box.y, Math.round(detected.box.height * inverseY));
+    if (detected.kind === "portrait-screenshot") {
+      // Screenshot boxes are refined sub-pixel outlines at analysis size.
+      // Round their outer edges outward so the full-resolution crop keeps the
+      // anti-aliased outermost row/column instead of dropping it to rounding.
+      const x = Math.max(0, Math.floor(detected.box.x * inverseX));
+      const y = Math.max(0, Math.floor(detected.box.y * inverseY));
+      const right = Math.min(sourceWidth, Math.ceil((detected.box.x + detected.box.width) * inverseX));
+      const bottom = Math.min(sourceHeight, Math.ceil((detected.box.y + detected.box.height) * inverseY));
+      box = { x, y, width: right - x, height: bottom - y };
+    } else {
+      box = {
+        x: Math.max(0, Math.round(detected.box.x * inverseX)),
+        y: Math.max(0, Math.round(detected.box.y * inverseY)),
+        width: 0,
+        height: 0,
+      };
+      box.width = Math.min(sourceWidth - box.x, Math.round(detected.box.width * inverseX));
+      box.height = Math.min(sourceHeight - box.y, Math.round(detected.box.height * inverseY));
+    }
   } catch {
     return { ok: false, message: REJECTED_CARD_MESSAGE };
   }

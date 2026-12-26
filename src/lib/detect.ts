@@ -241,16 +241,14 @@ export function detectCardCrop(image: RgbaImage): DetectResult {
   if (width >= 640 && height >= 480 && looksLikeOfficialPoster) {
     return detectOfficialTemplate(image);
   }
-  if (height > width) {
-    const found = findPortraitScreenshotCard(image);
-    if (found) {
-      return {
-        ok: true,
-        box: found.box,
-        kind: "portrait-screenshot",
-        confidence: found.confidence,
-      };
-    }
+  const found = findPortraitScreenshotCard(image);
+  if (found) {
+    return {
+      ok: true,
+      box: found.box,
+      kind: "portrait-screenshot",
+      confidence: found.confidence,
+    };
   }
   if (width < 640 || height < 480) return { ok: false, code: "no-confident-card" };
   if (width <= height) return { ok: false, code: "not-landscape" };

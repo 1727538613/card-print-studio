@@ -1,12 +1,15 @@
 /**
  * Best-effort card finder for portrait screenshots.
  *
- * A screenshot may contain one upright, complete card at any position: a guide
- * screenshot with titles and captions, a phone gallery image, a close-up with
- * a glow around the card, and so on. This detector does not know any fixed
- * template coordinates. It learns the dominant colours around the screenshot
- * border, separates large foreground objects from that background, and keeps
- * only a compact, portrait-card-shaped component with real artwork inside.
+ * A screenshot may contain one upright, complete card at any position and in
+ * either orientation: a guide screenshot with titles and captions, a phone
+ * gallery image, a close-up with a glow around the card, a landscape game
+ * screenshot, and so on. This detector does not know any fixed template
+ * coordinates. It learns the dominant colours around the screenshot border,
+ * separates large foreground objects from that background, and keeps only a
+ * compact card-shaped component with real artwork inside. A boundary snap then
+ * recovers dark frames, bright metallic rims or edge-touching cards that a
+ * colour threshold alone can miss.
  *
  * It is deliberately conservative: if several objects compete, if the shape
  * is not close to a trading-card ratio, if it is clipped by an image edge, or
@@ -45,9 +48,10 @@ export const PORTRAIT_RULES = {
   minCardWidth: 120,
   minCardWidthFraction: 0.18,
   minCardHeight: 160,
-  /** Rounded glow / slight perspective can move the outer silhouette a little. */
+  /** Standard trading-card proportion; screenshots should stay close to it. */
   cardAspectMin: 0.66,
-  cardAspectMax: 0.78,
+  cardAspectMax: 0.75,
+  preferredAspect: 0.715,
   /** Avoid clipping: a complete card needs a small margin on every side. */
   edgeInset: 2,
   /** The component's area divided by its bounding rectangle. */
@@ -64,6 +68,12 @@ export const PORTRAIT_RULES = {
   foregroundDistance: 25,
   /** Independent deterministic restarts; agreement is required across two. */
   seeds: [1, 2, 3, 4] as readonly number[],
+  /** Refinement: snap an interior shortcut to the outer card frame. */
+  refineMaxOutFraction: 0.08,
+  refineMinEdgeMean: 3,
+  refineMinCoherence: 0.8,
+  refineMinAspectGain: 0.001,
+  refineGoodAspectTolerance: 0.005,
 } as const;
 
 interface BoxCandidate {
@@ -347,14 +357,288 @@ function intersectionOverUnion(a: PortraitBox, b: PortraitBox): number {
   return union > 0 ? intersection / union : 0;
 }
 
+function lumaPlane(image: PortraitImage): Float32Array {
+  const { width, height, data } = image;
+  const luminance = new Float32Array(width * height);
+  for (let pixel = 0, offset = 0; pixel < luminance.length; pixel += 1, offset += 4) {
+    luminance[pixel] = 0.2126 * data[offset] + 0.7152 * data[offset + 1] + 0.0722 * data[offset + 2];
+  }
+  return luminance;
+}
+
+interface SideProfiles {
+  /** Boundary index x means the step between columns x-1 and x. */
+  vertical: Float32Array;
+  /** Boundary index y means the step between rows y-1 and y. */
+  horizontal: Float32Array;
+  /** Signed mean of the same steps; sign consistency guards against texture. */
+  verticalSigned: Float32Array;
+  horizontalSigned: Float32Array;
+}
+
 /**
- * Find one complete upright card inside a portrait screenshot, or return null.
- * Coordinates are in the same pixel space as the supplied image.
+ * Mean |luminance step| along each possible vertical/horizontal boundary of
+ * a box. Values are averaged over the central 88% of the side, excluding the
+ * rounded corners where no straight silhouette exists.
+ */
+function sideProfiles(luminance: Float32Array, width: number, height: number, box: PortraitBox): SideProfiles {
+  const vertical = new Float32Array(width + 1);
+  const horizontal = new Float32Array(height + 1);
+  const verticalSigned = new Float32Array(width + 1);
+  const horizontalSigned = new Float32Array(height + 1);
+  const marginX = Math.max(3, Math.round(box.width * 0.06));
+  const marginY = Math.max(3, Math.round(box.height * 0.06));
+  const rowStart = box.y + marginY;
+  const rowEnd = box.y + box.height - marginY;
+  const columnStart = box.x + marginX;
+  const columnEnd = box.x + box.width - marginX;
+  for (let y = rowStart; y < rowEnd; y += 1) {
+    const row = y * width;
+    for (let x = 1; x < width; x += 1) {
+      const step = luminance[row + x] - luminance[row + x - 1];
+      vertical[x] += Math.abs(step);
+      verticalSigned[x] += step;
+    }
+  }
+  for (let x = columnStart; x < columnEnd; x += 1) {
+    for (let y = 1; y < height; y += 1) {
+      const step = luminance[y * width + x] - luminance[(y - 1) * width + x];
+      horizontal[y] += Math.abs(step);
+      horizontalSigned[y] += step;
+    }
+  }
+  const verticalCount = Math.max(1, rowEnd - rowStart);
+  for (let x = 0; x <= width; x += 1) {
+    vertical[x] /= verticalCount;
+    verticalSigned[x] /= verticalCount;
+  }
+  const horizontalCount = Math.max(1, columnEnd - columnStart);
+  for (let y = 0; y <= height; y += 1) {
+    horizontal[y] /= horizontalCount;
+    horizontalSigned[y] /= horizontalCount;
+  }
+  return { vertical, horizontal, verticalSigned, horizontalSigned };
+}
+
+/** Local maxima of the one-dimensional boundary profile in [lo, hi]. */
+function profilePeaks(profile: Float32Array, lo: number, hi: number, minimum = 0.8): number[] {
+  const peaks: number[] = [];
+  const start = Math.max(1, lo);
+  const end = Math.min(profile.length - 2, hi);
+  for (let index = start; index <= end; index += 1) {
+    let localMaximum = 0;
+    for (let near = Math.max(1, index - 2); near <= Math.min(profile.length - 2, index + 2); near += 1) {
+      if (profile[near] > localMaximum) localMaximum = profile[near];
+    }
+    if (profile[index] >= minimum && profile[index] >= localMaximum) peaks.push(index);
+  }
+  return peaks;
+}
+
+function meanBorderLuminance(luminance: Float32Array, width: number, height: number): number {
+  const band = Math.max(2, Math.round(Math.min(width, height) * 0.01));
+  let sum = 0;
+  let count = 0;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (x < band || x >= width - band || y < band || y >= height - band) {
+        sum += luminance[y * width + x];
+        count += 1;
+      }
+    }
+  }
+  return count > 0 ? sum / count : 0;
+}
+
+function stripMeanLuminance(
+  luminance: Float32Array,
+  width: number,
+  xStart: number,
+  xEnd: number,
+  yStart: number,
+  yEnd: number,
+): number {
+  let sum = 0;
+  let count = 0;
+  for (let y = Math.max(0, yStart); y < Math.min(Math.round(yEnd), luminance.length / width); y += 1) {
+    for (let x = Math.max(0, xStart); x < Math.min(Math.round(xEnd), width); x += 1) {
+      sum += luminance[y * width + x];
+      count += 1;
+    }
+  }
+  return count > 0 ? sum / count : 0;
+}
+
+/**
+ * The colour-component box often stops at the vivid artwork inside a card:
+ * a black frame on a black gallery background, or a silver rim close to UI
+ * white, is not separable by the global background colours. Snap each side to
+ * the enclosing outline using local luminance gradients:
+ *  - each side takes its outermost qualifying straight edge before the 8%
+ *    search window ends, which jumps over a dark or metallic border to the
+ *    real silhouette instead of stopping on a vivid inner frame;
+ *  - a card flush with the screenshot edge extends onto that edge;
+ *  - the snapped rectangle is kept only if it is closer to the canonical
+ *    trading-card proportion than the raw box. This protects already-exact
+ *    crops and soft-glow cards from being pushed into their background.
+ */
+function refineScreenshotBox(image: PortraitImage, coarse: PortraitBox): PortraitBox {
+  const { width, height } = image;
+  const luminance = lumaPlane(image);
+  const { vertical, horizontal, verticalSigned, horizontalSigned } = sideProfiles(luminance, width, height, coarse);
+  const maxOutX = Math.max(6, Math.round(coarse.width * PORTRAIT_RULES.refineMaxOutFraction));
+  const maxOutY = Math.max(6, Math.round(coarse.height * PORTRAIT_RULES.refineMaxOutFraction));
+  const tolerance = 1;
+  const minEdge = PORTRAIT_RULES.refineMinEdgeMean;
+  const right = coarse.x + coarse.width;
+  const bottom = coarse.y + coarse.height;
+  const coherent = (absolute: Float32Array, signed: Float32Array, index: number) =>
+    absolute[index] > 0 && Math.abs(signed[index]) / absolute[index] >= PORTRAIT_RULES.refineMinCoherence;
+  const leftPeaks = profilePeaks(vertical, coarse.x - maxOutX, coarse.x + tolerance)
+    .filter((index) => vertical[index] >= minEdge && coherent(vertical, verticalSigned, index));
+  const rightPeaks = profilePeaks(vertical, right - tolerance, right + maxOutX)
+    .filter((index) => vertical[index] >= minEdge && coherent(vertical, verticalSigned, index));
+  const topPeaks = profilePeaks(horizontal, coarse.y - maxOutY, coarse.y + tolerance)
+    .filter((index) => horizontal[index] >= minEdge && coherent(horizontal, horizontalSigned, index));
+  const bottomPeaks = profilePeaks(horizontal, bottom - tolerance, bottom + maxOutY)
+    .filter((index) => horizontal[index] >= minEdge && coherent(horizontal, horizontalSigned, index));
+  let leftEdge = coarse.x;
+  let rightEdge = right;
+  let topEdge = coarse.y;
+  let bottomEdge = bottom;
+  let leftFound = leftPeaks.length > 0;
+  let rightFound = rightPeaks.length > 0;
+  let topFound = topPeaks.length > 0;
+  let bottomFound = bottomPeaks.length > 0;
+  // profilePeaks is ascending. The smallest qualifying left/top boundary and
+  // the largest qualifying right/bottom boundary are the outermost silhouette
+  // lines still inside the bounded search window.
+  if (leftFound) leftEdge = leftPeaks[0];
+  if (topFound) topEdge = topPeaks[0];
+  if (rightPeaks.length > 0) {
+    rightEdge = rightPeaks[rightPeaks.length - 1];
+  }
+  if (bottomPeaks.length > 0) {
+    bottomEdge = bottomPeaks[bottomPeaks.length - 1];
+  }
+  // A full-bleed card can touch either or both side edges. Only consider an
+  // image edge when no vertical boundary was found in the search window and
+  // the edge strip differs enough from the average screenshot border colour
+  // to be foreground (protects ordinary screenshots with empty side margins).
+  const borderMean = meanBorderLuminance(luminance, width, height);
+  const differsFromBorder = (value: number) => Math.abs(value - borderMean) > Math.max(24, borderMean * 0.25);
+  const rowLo = coarse.y + Math.max(3, Math.round(coarse.height * 0.06));
+  const rowHi = bottom - Math.max(3, Math.round(coarse.height * 0.06));
+  const colLo = coarse.x + Math.max(3, Math.round(coarse.width * 0.06));
+  const colHi = right - Math.max(3, Math.round(coarse.width * 0.06));
+  if (!leftFound && coarse.x - maxOutX <= 0) {
+    const edgeMean = stripMeanLuminance(luminance, width, 0, Math.min(4, coarse.x), rowLo, rowHi);
+    if (differsFromBorder(edgeMean)) leftEdge = 0;
+  }
+  if (!rightFound && right + maxOutX >= width) {
+    const edgeMean = stripMeanLuminance(luminance, width, Math.max(right, width - 4), width, rowLo, rowHi);
+    if (differsFromBorder(edgeMean)) rightEdge = width;
+  }
+  if (!topFound && coarse.y - maxOutY <= 0) {
+    const edgeMean = stripMeanLuminance(luminance, width, colLo, colHi, 0, Math.min(4, coarse.y));
+    if (differsFromBorder(edgeMean)) topEdge = 0;
+  }
+  if (!bottomFound && bottom + maxOutY >= height) {
+    const edgeMean = stripMeanLuminance(luminance, width, colLo, colHi, Math.max(bottom, height - 4), height);
+    if (differsFromBorder(edgeMean)) bottomEdge = height;
+  }
+  const refinedWidth = rightEdge - leftEdge;
+  const refinedHeight = bottomEdge - topEdge;
+  if (refinedWidth < PORTRAIT_RULES.minCardWidth || refinedHeight < PORTRAIT_RULES.minCardHeight) return coarse;
+  // A moved side must be a straight, consistently directed edge. Decorative
+  // patterned backgrounds (e.g. a purple UI frame around a glowing card) can
+  // offer strong gradient peaks in arbitrary directions; those are not a card
+  // silhouette and must never pull an already-good box outward.
+  const isConsistent = (absolute: number, signed: number) =>
+    absolute === 0 || Math.abs(signed) / absolute >= PORTRAIT_RULES.refineMinCoherence;
+  if (leftEdge !== coarse.x && leftEdge > 0 && !isConsistent(vertical[leftEdge], verticalSigned[leftEdge])) return coarse;
+  if (rightEdge !== right && rightEdge < width && !isConsistent(vertical[rightEdge], verticalSigned[rightEdge])) return coarse;
+  if (topEdge !== coarse.y && topEdge > 0 && !isConsistent(horizontal[topEdge], horizontalSigned[topEdge])) return coarse;
+  if (bottomEdge !== bottom && bottomEdge < height && !isConsistent(horizontal[bottomEdge], horizontalSigned[bottomEdge])) return coarse;
+  const refinedAspect = refinedWidth / refinedHeight;
+  if (refinedAspect < PORTRAIT_RULES.cardAspectMin || refinedAspect > PORTRAIT_RULES.cardAspectMax) return coarse;
+  const coarseAspect = coarse.width / coarse.height;
+  const coarseDistance = Math.abs(coarseAspect - PORTRAIT_RULES.preferredAspect);
+  const refinedDistance = Math.abs(refinedAspect - PORTRAIT_RULES.preferredAspect);
+  const improvedEnough = refinedDistance < coarseDistance - PORTRAIT_RULES.refineMinAspectGain;
+  const alreadyCardProportion = refinedDistance <= PORTRAIT_RULES.refineGoodAspectTolerance;
+  if (!improvedEnough && !alreadyCardProportion) return coarse;
+  const refined = { x: leftEdge, y: topEdge, width: refinedWidth, height: refinedHeight };
+  return interiorLooksLikeArtwork(image, refined) ? refined : coarse;
+}
+
+/**
+ * Fallback for a card that fills the full screenshot width (common when a card
+ * is shown nearly screen-wide in a gallery). In that case both side margins
+ * are the card itself, so the border-colour model has no pure background to
+ * learn from. The top and bottom outlines are still straight, high-contrast
+ * horizontal lines across almost the whole width. Pair coherent opposite-sign
+ * top/bottom transitions whose distance gives a card proportion, then require
+ * rich artwork in between. It is used only when the colour model found no
+ * candidate at all.
+ */
+export function findEdgeSpanningScreenshotCard(image: PortraitImage): PortraitMatch | null {
+  const { width, height } = image;
+  if (height <= width) return null;
+  const luminance = lumaPlane(image);
+  const margin = Math.round(width * 0.02);
+  const profile = new Float32Array(height + 1);
+  const signed = new Float32Array(height + 1);
+  const coherence = new Float32Array(height + 1);
+  const span = width - margin * 2;
+  if (span < 32) return null;
+  for (let y = 1; y < height; y += 1) {
+    let sum = 0;
+    let absolute = 0;
+    for (let x = margin; x < width - margin; x += 1) {
+      const step = luminance[y * width + x] - luminance[(y - 1) * width + x];
+      sum += step;
+      absolute += Math.abs(step);
+    }
+    signed[y] = sum / span;
+    coherence[y] = absolute === 0 ? 0 : Math.abs(sum) / absolute;
+    profile[y] = absolute / span;
+  }
+  const candidates: number[] = [];
+  for (let y = 1; y < height; y += 1) {
+    let localMaximum = 0;
+    for (let near = Math.max(1, y - 2); near <= Math.min(height - 1, y + 2); near += 1) {
+      if (profile[near] > localMaximum) localMaximum = profile[near];
+    }
+    if (profile[y] >= 8 && profile[y] >= localMaximum && coherence[y] >= 0.7) candidates.push(y);
+  }
+  let best: { box: PortraitBox; score: number } | null = null;
+  for (const top of candidates) {
+    for (const bottom of candidates) {
+      if (bottom <= top) continue;
+      const boxHeight = bottom - top;
+      const aspect = width / boxHeight;
+      if (aspect < PORTRAIT_RULES.cardAspectMin || aspect > PORTRAIT_RULES.cardAspectMax) continue;
+      // Enter the card and leave it: the two horizontal transitions must have
+      // opposite sign, otherwise this is just a stripe inside an object.
+      if (signed[top] * signed[bottom] >= 0) continue;
+      if (!interiorLooksLikeArtwork(image, { x: 0, y: top, width, height: boxHeight })) continue;
+      const score = Math.sqrt(profile[top] * profile[bottom]) * Math.min(coherence[top], coherence[bottom]);
+      if (!best || score > best.score) best = { box: { x: 0, y: top, width, height: boxHeight }, score };
+    }
+  }
+  return best ? { box: best.box, confidence: Math.round(Math.min(100, best.score)) } : null;
+}
+
+/**
+ * Find one complete upright card inside a screenshot (portrait or landscape),
+ * or return null. Coordinates use the same pixel space as the supplied image.
+ * The historical function name is kept because callers and saved diagnostics
+ * already import it; the implementation is no longer portrait-only.
  */
 export function findPortraitScreenshotCard(image: PortraitImage): PortraitMatch | null {
   const { width, height, data } = image;
   if (width < PORTRAIT_RULES.minImageWidth || height < PORTRAIT_RULES.minImageHeight) return null;
-  if (height <= width) return null;
   if (data.length < width * height * 4) return null;
   const border = collectBorderOffsets(width, height);
   if (border.length < 64) return null;
@@ -367,6 +651,7 @@ export function findPortraitScreenshotCard(image: PortraitImage): PortraitMatch 
     winners.push(candidates[0]);
   }
   // At least two independently seeded colour models must agree on the object.
+  if (winners.length === 0) return findEdgeSpanningScreenshotCard(image);
   if (winners.length < 2) return null;
   let bestCluster: BoxCandidate[] = [];
   let bestScore = Number.NEGATIVE_INFINITY;
@@ -382,7 +667,7 @@ export function findPortraitScreenshotCard(image: PortraitImage): PortraitMatch 
   bestCluster.sort((a, b) => a.area - b.area);
   const representative = bestCluster[Math.floor(bestCluster.length / 2)];
   return {
-    box: representative.box,
+    box: refineScreenshotBox(image, representative.box),
     confidence: Math.round(representative.fill * 1000) / 10,
   };
 }

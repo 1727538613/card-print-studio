@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { detectCardCrop, type CropBox, type RgbaImage } from "../src/lib/detect";
-import { findPortraitScreenshotCard } from "../src/lib/portrait-detect";
+import { findEdgeSpanningScreenshotCard, findPortraitScreenshotCard } from "../src/lib/portrait-detect";
 
 type Palette = "dark-card-on-pastel" | "bright-card-on-purple";
 
@@ -95,6 +95,71 @@ describe("portrait screenshot card finder", () => {
     const detected = detectCardCrop(image);
     expect(detected.ok).toBe(true);
     if (detected.ok) expect(detected.box).toEqual(box);
+  }, 15_000);
+
+  it("finds a card in a landscape screenshot as well as in a portrait one", () => {
+    const box = { x: 340, y: 78, width: 280, height: 392 };
+    const detected = detectCardCrop(syntheticScreenshot(960, 600, [box]));
+    expect(detected.ok).toBe(true);
+    if (detected.ok) {
+      expect(detected.kind).toBe("portrait-screenshot");
+      expect(detected.box).toEqual(box);
+    }
+  }, 15_000);
+
+  it("snaps a vivid inner region outward to include its dark card frame", () => {
+    const width = 480;
+    const height = 820;
+    const outer = { x: 70, y: 150, width: 300, height: 420 };
+    const frame = 18;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let r = 2;
+        let g = 2;
+        let b = 3;
+        const inOuter = x >= outer.x && x < outer.x + outer.width && y >= outer.y && y < outer.y + outer.height;
+        if (inOuter) {
+          const inArt = x >= outer.x + frame && x < outer.x + outer.width - frame && y >= outer.y + frame && y < outer.y + outer.height - frame;
+          if (inArt) {
+            const cell = (Math.floor((x - outer.x) / 17) + Math.floor((y - outer.y) / 19)) % 2;
+            r = cell === 0 ? 244 - (x % 19) : 34 + (y % 21);
+            g = cell === 0 ? 204 + (y % 27) : 72;
+            b = cell === 0 ? 92 : 128 - (x % 23);
+          } else {
+            // Deliberately too close to the black gallery background for the
+            // colour-distance foreground mask to include it.
+            r = 11; g = 11; b = 13;
+          }
+        }
+        setPixel(rgba, width, x, y, r, g, b);
+      }
+    }
+    const found = findPortraitScreenshotCard({ width, height, data: rgba });
+    expect(found?.box).toEqual(outer);
+  }, 15_000);
+
+  it("finds a full-bleed card when its side edges touch the screenshot border", () => {
+    const width = 400;
+    const height = 760;
+    const top = 120;
+    const cardHeight = 560;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        if (y >= top && y < top + cardHeight) {
+          const cell = (Math.floor(x / 21) + Math.floor((y - top) / 23)) % 2;
+          setPixel(rgba, width, x, y, cell === 0 ? 248 - (x % 19) : 32 + (x % 23), cell === 0 ? 216 + (y % 21) : 72, cell === 0 ? 95 : 128 - (y % 23));
+        } else {
+          setPixel(rgba, width, x, y, 0, 0, 0);
+        }
+      }
+    }
+    const image = { width, height, data: rgba };
+    expect(findEdgeSpanningScreenshotCard(image)?.box).toEqual({ x: 0, y: top, width, height: cardHeight });
+    const detected = detectCardCrop(image);
+    expect(detected.ok).toBe(true);
+    if (detected.ok) expect(detected.box).toEqual({ x: 0, y: top, width, height: cardHeight });
   }, 15_000);
 
   it("rejects a flat coloured panel with card-like proportions", () => {

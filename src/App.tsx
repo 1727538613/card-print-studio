@@ -135,7 +135,7 @@ function TermsDialog({ open, onClose }: { open: boolean; onClose: () => void }) 
         <div className="terms-copy">
           <p><strong>只在本机处理。</strong>你选的图片、裁出的卡图、生成的 Word 和 PDF 都在浏览器内完成，不上传到服务器，也不存入账号或图库。刷新、关闭或清空后，本次内容不再保留，请及时保存下载的文件。</p>
           <p><strong>仅用于合法用途。</strong>请只使用你本人有权使用的素材，仅用于个人合法打印；不要上传违法、侵权或涉及他人隐私的内容。</p>
-          <p><strong>先看结果，再打印。</strong>标红的图片不会被采用，可能不会进入最终文件。自动裁剪支持完整、大致正放的官方宣传图，以及竖版截图里一张完整、正放、与背景有明显区分的卡片。多张完整卡竞争、相邻残卡、遮挡、倾斜或太糊时会拒绝；拿不准请先在外面裁好，再用“已经裁好的卡图”上传。</p>
+          <p><strong>先看结果，再打印。</strong>标红的图片不会被采用，可能不会进入最终文件。自动裁剪支持完整、大致正放的官方宣传图，以及竖版或横版截图里一张完整、正放、与背景有明显区分的卡片。多张完整卡竞争、相邻残卡、遮挡、倾斜或太糊时会拒绝；拿不准请先在外面裁好，再用“已经裁好的卡图”上传。</p>
           <p><strong>成品由你保管。</strong>本工具不提供卡图库，不公开展示或分享素材。下载后的文件请勿用于侵权传播。</p>
         </div>
         <button type="button" className="terms-confirm" onClick={onClose} autoFocus>我知道了</button>
@@ -483,7 +483,7 @@ function App() {
       <main>
         <section className="workbench-intro" aria-labelledby="page-title">
           <h1 id="page-title">卡图打印稿</h1>
-          <p className="workbench-lead">整卡直接排版；官方宣传图和竖版截图自动找卡。</p>
+          <p className="workbench-lead">整卡直接排版；官方宣传图或游戏截图自动找卡。</p>
         </section>
 
         <div className="studio">
@@ -779,7 +779,7 @@ function App() {
               ) : runComplete ? (
                 <div className="output-placeholder error-placeholder" role="alert">
                   <IconAlert size={22} />
-                  <div><strong>没有可排版的卡图</strong><p>请按红色提示换一张清晰的官方宣传图或竖版截图，或先裁好再上传。</p></div>
+                  <div><strong>没有可排版的卡图</strong><p>请按红色提示换一张清晰的官方宣传图或游戏截图，或先裁好再上传。</p></div>
                 </div>
               ) : null}
             </div>
@@ -790,7 +790,7 @@ function App() {
       </main>
 
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.2</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.3</span>
         <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>仅作个人合法打印</span>
       </footer>
 
