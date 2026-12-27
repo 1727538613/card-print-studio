@@ -444,6 +444,105 @@ try {
     console.log("PASS scenario 6 legacy WebView blob fallback", report.scenarios.legacyBlobFallback);
     await context.close();
   }
+
+  // ── Scenario 7: adjustable card size, custom dimensions and gap ──
+  {
+    const vp = { width: 390, height: 844 };
+    const { context, page, consoleErrors, pageErrors, requests } = await newPage(vp);
+    await open(page);
+    const baseline = requests.filter((r) => r.url.startsWith("http")).length;
+    const meta = page.locator(".sheet-meta");
+    const gapInput = page.locator('input[aria-label="卡与卡的间距（毫米）"]');
+    assert.deepEqual(await page.locator("#card-size-preset option").allInnerTexts(), [
+      "标准 63 × 88 mm",
+      "小号 59 × 86 mm",
+      "自定义长宽",
+    ]);
+    assert.match(await meta.innerText(), /3 × 3 张\/页 · 卡位 63 × 88 mm · 间距 4 mm/);
+    await page.locator("#card-files").setInputFiles([
+      fixture("demo-01-sky.png"), fixture("demo-02-coral.jpg"), fixture("demo-03-gold.webp"), fixture("demo-04-violet.png"),
+    ]);
+    await page.locator(".file-row").nth(3).waitFor();
+
+    // Gap-only change: the default 63×88 boxes with a 10mm gap become 2×2.
+    await gapInput.fill("10");
+    assert.match(await meta.innerText(), /2 × 2 张\/页 · 卡位 63 × 88 mm · 间距 10 mm/);
+    assert.equal(await page.locator(".sheet-cell").count(), 4);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["4", "4", "4"]);
+    await page.locator(".layout-settings").screenshot({ path: path.join(artifacts, "layout-gap-10-mobile.png") });
+
+    // Custom 46×66mm with 3mm gaps becomes 4×3 = 12 per page.
+    await page.locator("#card-size-preset").selectOption("custom");
+    await page.locator('input[aria-label="自定义卡牌宽度（毫米）"]').fill("46");
+    await page.locator('input[aria-label="自定义卡牌高度（毫米）"]').fill("66");
+    await gapInput.fill("3");
+    assert.match(await meta.innerText(), /4 × 3 张\/页 · 卡位 46 × 66 mm · 间距 3 mm/);
+    assert.equal(await page.locator(".sheet-cell").count(), 12);
+    assert.deepEqual(await page.locator(".metrics strong").allInnerTexts(), ["4", "4", "2"]);
+    assert.match(await page.locator(".under-button").innerText(), /勾选上方确认/);
+
+    // Invalid values stay visible while focused, block generation, and restore
+    // the last valid setting on blur.
+    await page.locator(".check-label").click();
+    await page.locator('input[aria-label="自定义卡牌宽度（毫米）"]').fill("20");
+    await page.locator(".layout-error").waitFor();
+    assert.match(await page.locator(".layout-error").innerText(), /宽 30–197 mm/);
+    assert.equal(await page.locator(".generate-button").isDisabled(), true);
+    await page.locator("#layout-title").click();
+    await page.waitForTimeout(80);
+    assert.equal(await page.locator('input[aria-label="自定义卡牌宽度（毫米）"]').inputValue(), "46");
+    assert.equal(await page.locator(".layout-error").count(), 0);
+    assert.equal(await page.locator(".generate-button").isEnabled(), true);
+    assert.match(await page.locator(".under-button").innerText(), /将排成 2 页/);
+    await page.locator(".layout-settings").screenshot({ path: path.join(artifacts, "layout-custom-mobile.png") });
+
+    await page.locator(".generate-button").click();
+    await page.locator(".outputs").waitFor({ state: "visible", timeout: 90_000 });
+    await page.waitForTimeout(300);
+    assert.match(await page.locator(".success-line").innerText(), /4 款 × 4 份 · 共 16 张 · 2 页/);
+    assert.equal(await page.locator(".sheet-cell.is-filled").count(), 12);
+    assert.match(await page.locator(".sheet-meta").innerText(), /1 \/ 2/);
+    await page.screenshot({ path: path.join(artifacts, "mobile-layout-custom-generated.png"), fullPage: true });
+    await page.locator(".inspector").screenshot({ path: path.join(artifacts, "layout-custom-preview.png") });
+    const docx = await saveDownload(page, "下载 Word", "custom-layout.docx");
+    const pdf = await saveDownload(page, "下载 PDF", "custom-layout.pdf");
+    assert.match(docx.suggestedFilename, /^卡图打印_A4_4款x4份_2页\.docx$/);
+    assert.match(pdf.suggestedFilename, /^卡图打印_A4_4款x4份_2页\.pdf$/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+
+    // A layout change invalidates old documents even when page count happens
+    // to remain the same. Selecting a preset also restores preset dimensions.
+    await page.locator("#card-size-preset").selectOption("standard");
+    await page.locator(".outputs").waitFor({ state: "detached" });
+    assert.match(await meta.innerText(), /3 × 3 张\/页 · 卡位 63 × 88 mm · 间距 3 mm/);
+    assert.equal(await page.locator(".sheet-cell.is-filled").count(), 9);
+
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.locator("#card-size-preset").selectOption("custom");
+    await page.locator('input[aria-label="自定义卡牌宽度（毫米）"]').fill("46");
+    await page.locator('input[aria-label="自定义卡牌高度（毫米）"]').fill("66");
+    await gapInput.fill("3");
+    await page.locator(".layout-settings").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(150);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await page.locator(".layout-settings").screenshot({ path: path.join(artifacts, "layout-custom-desktop.png") });
+    assert.deepEqual(requests.filter((r) => r.url.startsWith("http")).slice(baseline), [], "layout controls must stay local");
+    await expectNoPageErrors("custom card size and gap", { consoleErrors, pageErrors });
+    report.scenarios.layoutSettings = {
+      viewport: vp,
+      presets: await page.locator("#card-size-preset option").allInnerTexts(),
+      gapOnly: { gapMm: 10, columns: 2, rows: 2, pages: 4 },
+      custom: { widthMm: 46, heightMm: 66, gapMm: 3, columns: 4, rows: 3, pages: 2, placements: 16 },
+      invalidValue: { widthMm: 20, generationBlocked: true, restoredOnBlur: 46 },
+      downloads: [docx.suggestedFilename, pdf.suggestedFilename],
+      screenshots: ["layout-gap-10-mobile.png", "layout-custom-mobile.png", "layout-custom-preview.png", "layout-custom-desktop.png", "mobile-layout-custom-generated.png"],
+      networkRequestsAfterLoad: 0,
+      consoleErrors,
+      pageErrors,
+    };
+    console.log("PASS scenario 7 adjustable card size and gap", report.scenarios.layoutSettings);
+    await context.close();
+  }
 } finally {
   await browser.close();
   await writeFile(path.join(artifacts, "report.json"), JSON.stringify(report, null, 2), "utf8");

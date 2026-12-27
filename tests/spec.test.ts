@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  CARD_SIZE_PRESETS,
   COPIES,
+  DEFAULT_LAYOUT_SETTINGS,
   GRID,
+  LAYOUT_LIMITS,
   PAGE,
+  buildGrid,
   buildLayout,
   clampCopies,
   fitCardInSlot,
   formatBytes,
+  formatMillimetres,
   pageCountFor,
 } from "../src/lib/spec";
 
@@ -113,5 +118,118 @@ describe("batch copies and automatic pagination", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(15 * 1024 * 1024)).toBe("15 MB");
     expect(formatBytes(60 * 1024 * 1024)).toBe("60 MB");
+  });
+});
+
+describe("configurable card size and gap", () => {
+  it("keeps the historical 3×3 default exactly", () => {
+    expect(buildGrid()).toEqual({
+      columns: 3,
+      rows: 3,
+      slotsPerPage: 9,
+      cardWidthMm: 63,
+      cardHeightMm: 88,
+      gapMm: 4,
+      leftMm: 6.5,
+      topMm: 12.5,
+      widthMm: 197,
+      heightMm: 272,
+    });
+    expect(DEFAULT_LAYOUT_SETTINGS).toEqual({ cardWidthMm: 63, cardHeightMm: 88, gapMm: 4 });
+    expect(CARD_SIZE_PRESETS.map((preset) => [preset.id, preset.widthMm, preset.heightMm])).toEqual([
+      ["standard", 63, 88],
+      ["small", 59, 86],
+    ]);
+  });
+
+  it("recomputes columns, rows, page count and centered positions", () => {
+    expect(buildGrid({ cardWidthMm: 59, cardHeightMm: 86, gapMm: 4 })).toMatchObject({
+      columns: 3, rows: 3, slotsPerPage: 9, leftMm: 12.5, topMm: 15.5, widthMm: 185, heightMm: 266,
+    });
+    expect(buildGrid({ cardWidthMm: 70, cardHeightMm: 100, gapMm: 5 })).toMatchObject({
+      columns: 2, rows: 2, slotsPerPage: 4, leftMm: 32.5, topMm: 46, widthMm: 145, heightMm: 205,
+    });
+    expect(buildGrid({ cardWidthMm: 46, cardHeightMm: 66, gapMm: 3 })).toMatchObject({
+      columns: 4, rows: 3, slotsPerPage: 12, leftMm: 8.5, topMm: 46.5, widthMm: 193, heightMm: 204,
+    });
+    expect(buildGrid({ cardWidthMm: 30, cardHeightMm: 40, gapMm: 0 })).toMatchObject({
+      columns: 6, rows: 6, slotsPerPage: 36, leftMm: 15, topMm: 28.5,
+    });
+  });
+
+  it("lays out custom 46×66mm cards with 3mm gaps and reflows 16 copies onto pages of 12", () => {
+    const settings = { cardWidthMm: 46, cardHeightMm: 66, gapMm: 3 };
+    const cards = Array.from({ length: 4 }, () => ({ width: 460, height: 660 }));
+    const pages = buildLayout(cards, 4, settings);
+    expect(pages.map((page) => page.placements.length)).toEqual([12, 4]);
+    expect(pageCountFor(4, 4, settings)).toBe(2);
+    const first = pages[0].placements;
+    for (let index = 0; index < first.length; index += 1) {
+      const placement = first[index];
+      const column = index % 4;
+      const row = Math.floor(index / 4);
+      expect(placement.widthMm).toBeCloseTo(46, 10);
+      expect(placement.heightMm).toBeCloseTo(66, 10);
+      expect(placement.xMm).toBeCloseTo(8.5 + column * (46 + 3), 10);
+      expect(placement.yMm).toBeCloseTo(46.5 + row * (66 + 3), 10);
+    }
+    // Matching source ratios make the configured gap the actual edge gap.
+    expect(first[1].xMm - (first[0].xMm + first[0].widthMm)).toBeCloseTo(3, 10);
+    expect(first[4].yMm - (first[0].yMm + first[0].heightMm)).toBeCloseTo(3, 10);
+  });
+
+  it("keeps every combination in the allowed range inside A4 with no overlap", () => {
+    const settingsList = [
+      { cardWidthMm: 30, cardHeightMm: 40, gapMm: 0 },
+      { cardWidthMm: 46, cardHeightMm: 66, gapMm: 3 },
+      { cardWidthMm: 59, cardHeightMm: 86, gapMm: 8 },
+      { cardWidthMm: 70, cardHeightMm: 100, gapMm: 5 },
+      { cardWidthMm: 120, cardHeightMm: 160, gapMm: 10 },
+      { cardWidthMm: 197, cardHeightMm: 272, gapMm: 30 },
+      { cardWidthMm: 59.5, cardHeightMm: 87.5, gapMm: 2.5 },
+    ];
+    const cards = Array.from({ length: 6 }, (_, index) => ({ width: 471 + index * 9, height: 656 + index * 5 }));
+    for (const settings of settingsList) {
+      const grid = buildGrid(settings);
+      const pages = buildLayout(cards, 4, settings);
+      expect(pages.flatMap((page) => page.placements)).toHaveLength(24);
+      expect(pages).toHaveLength(Math.ceil(24 / grid.slotsPerPage));
+      expect(grid.leftMm).toBeCloseTo((PAGE.widthMm - grid.widthMm) / 2, 10);
+      expect(grid.topMm).toBeCloseTo((PAGE.heightMm - grid.heightMm) / 2, 10);
+      expect(grid.leftMm).toBeGreaterThanOrEqual(GRID.leftMm - 1e-8);
+      expect(grid.topMm).toBeGreaterThanOrEqual(GRID.topMm - 1e-8);
+      for (const page of pages) {
+        for (const p of page.placements) {
+          expect(p.xMm).toBeGreaterThanOrEqual(grid.leftMm - 1e-8);
+          expect(p.yMm).toBeGreaterThanOrEqual(grid.topMm - 1e-8);
+          expect(p.widthMm).toBeLessThanOrEqual(settings.cardWidthMm + 1e-8);
+          expect(p.heightMm).toBeLessThanOrEqual(settings.cardHeightMm + 1e-8);
+          expect(p.xMm + p.widthMm).toBeLessThanOrEqual(PAGE.widthMm - grid.leftMm + 1e-8);
+          expect(p.yMm + p.heightMm).toBeLessThanOrEqual(PAGE.heightMm - grid.topMm + 1e-8);
+        }
+        for (let i = 0; i < page.placements.length; i += 1) {
+          for (let j = i + 1; j < page.placements.length; j += 1) {
+            const a = page.placements[i];
+            const b = page.placements[j];
+            const overlapX = Math.min(a.xMm + a.widthMm, b.xMm + b.widthMm) - Math.max(a.xMm, b.xMm);
+            const overlapY = Math.min(a.yMm + a.heightMm, b.yMm + b.heightMm) - Math.max(a.yMm, b.yMm);
+            expect(overlapX > 0.001 && overlapY > 0.001).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it("rejects dimensions or gaps outside the safe range", () => {
+    expect(() => buildGrid({ cardWidthMm: LAYOUT_LIMITS.minCardWidthMm - 0.1, cardHeightMm: 88, gapMm: 4 })).toThrow();
+    expect(() => buildGrid({ cardWidthMm: LAYOUT_LIMITS.maxCardWidthMm + 0.1, cardHeightMm: 88, gapMm: 4 })).toThrow();
+    expect(() => buildGrid({ cardWidthMm: 63, cardHeightMm: LAYOUT_LIMITS.minCardHeightMm - 0.1, gapMm: 4 })).toThrow();
+    expect(() => buildGrid({ cardWidthMm: 63, cardHeightMm: LAYOUT_LIMITS.maxCardHeightMm + 0.1, gapMm: 4 })).toThrow();
+    expect(() => buildGrid({ cardWidthMm: 63, cardHeightMm: 88, gapMm: LAYOUT_LIMITS.maxGapMm + 0.1 })).toThrow();
+    expect(() => buildGrid({ cardWidthMm: 63, cardHeightMm: 88, gapMm: -0.1 })).toThrow();
+    expect(() => buildGrid({ cardWidthMm: Number.NaN, cardHeightMm: 88, gapMm: 4 })).toThrow();
+    expect(formatMillimetres(63)).toBe("63");
+    expect(formatMillimetres(63.5)).toBe("63.5");
+    expect(formatMillimetres(4.25)).toBe("4.25");
   });
 });

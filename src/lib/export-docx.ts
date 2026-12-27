@@ -9,11 +9,13 @@ import {
   VerticalPositionRelativeFrom,
 } from "docx";
 import {
+  DEFAULT_LAYOUT_SETTINGS,
   EMU_PER_MM,
-  GRID,
   PAGE,
   buildLayout,
-  fitCardInSlot,
+  buildGrid,
+  formatMillimetres,
+  type LayoutSettings,
   type SourceImage,
 } from "./spec";
 
@@ -27,19 +29,18 @@ const PX_PER_MM = 96 / 25.4;
 export async function generateDocx(
   cards: readonly SourceImage[],
   copies: number,
+  settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS,
 ): Promise<{ blob: Blob; pageCount: number }> {
-  const pages = buildLayout(cards, copies);
+  const grid = buildGrid(settings);
+  const pages = buildLayout(cards, copies, settings);
   if (cards.length === 0 || pages.length === 0) throw new Error("没有可排版的卡图。");
 
   const children = pages.map((page, pageIndex) => {
     const pictures = page.placements.map((placement) => {
       const card = cards[placement.cardIndex];
-      // Use the same fitted millimetre values as the PDF exporter. Conversion
-      // to pixel units is only how docx expresses DrawingML extents.
-      const fitted = fitCardInSlot(card.width, card.height);
       const extent = {
-        width: fitted.widthMm * PX_PER_MM,
-        height: fitted.heightMm * PX_PER_MM,
+        width: placement.widthMm * PX_PER_MM,
+        height: placement.heightMm * PX_PER_MM,
       };
       return new ImageRun({
         type: card.type,
@@ -62,7 +63,7 @@ export async function generateDocx(
         altText: {
           name: `卡图 ${placement.cardIndex + 1} · 第 ${placement.copyIndex} 份`,
           title: `卡图 ${placement.cardIndex + 1}`,
-          description: `A4 内置模板中的第 ${placement.slotIndex + 1} 格卡图，第 ${placement.copyIndex} 份。`,
+          description: `A4 打印稿中的第 ${placement.slotIndex + 1} 格卡图，第 ${placement.copyIndex} 份。`,
         },
       });
     });
@@ -76,7 +77,7 @@ export async function generateDocx(
   const doc = new Document({
     creator: "Card Print Assistant",
     title: "卡图打印稿",
-    description: `A4 竖版 · 3×3 · 卡位 ${GRID.slotWidthMm}×${GRID.slotHeightMm} mm · 每款 ${copies} 份`,
+    description: `A4 竖版 · ${grid.columns}×${grid.rows} · 卡位 ${formatMillimetres(settings.cardWidthMm)}×${formatMillimetres(settings.cardHeightMm)} mm · 间距 ${formatMillimetres(settings.gapMm)} mm · 每款 ${copies} 份`,
     styles: {
       default: {
         document: {

@@ -1,5 +1,14 @@
 import { PDFDocument, type PDFImage } from "pdf-lib";
-import { PAGE, PT_PER_MM, buildLayout, type SourceImage } from "./spec";
+import {
+  DEFAULT_LAYOUT_SETTINGS,
+  PAGE,
+  PT_PER_MM,
+  buildGrid,
+  buildLayout,
+  formatMillimetres,
+  type LayoutSettings,
+  type SourceImage,
+} from "./spec";
 
 /**
  * Build A4 pages at exact millimetre sizes. Each unique card is embedded once
@@ -9,15 +18,19 @@ import { PAGE, PT_PER_MM, buildLayout, type SourceImage } from "./spec";
 export async function generatePdf(
   cards: readonly SourceImage[],
   copies: number,
+  settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS,
 ): Promise<{ blob: Blob; pageCount: number }> {
-  const layout = buildLayout(cards, copies);
+  const grid = buildGrid(settings);
+  const layout = buildLayout(cards, copies, settings);
   if (cards.length === 0 || layout.length === 0) throw new Error("没有可排版的卡图。");
 
   const pdf = await PDFDocument.create();
   pdf.setTitle("Card print sheet");
   pdf.setAuthor("Card Print Assistant");
   pdf.setCreator("Card Print Assistant · local browser export");
-  pdf.setSubject("A4 card print template");
+  pdf.setSubject(
+    `A4 card print template · ${grid.columns}×${grid.rows} · ${formatMillimetres(settings.cardWidthMm)}×${formatMillimetres(settings.cardHeightMm)} mm · gap ${formatMillimetres(settings.gapMm)} mm`,
+  );
 
   const embedded: PDFImage[] = [];
   for (const card of cards) {

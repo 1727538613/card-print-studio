@@ -28,15 +28,22 @@ import type { CropBox } from "./lib/detect";
 import { generateDocx } from "./lib/export-docx";
 import { generatePdf } from "./lib/export-pdf";
 import {
+  CARD_SIZE_PRESETS,
   COPIES,
+  DEFAULT_LAYOUT_SETTINGS,
   FORMAT_LABEL,
-  GRID,
+  LAYOUT_LIMITS,
   LIMITS,
+  PAGE,
   clampCopies,
+  buildGrid,
   buildLayout,
   formatBytes,
+  formatMillimetres,
   makeOutputBaseName,
+  type CardSizeOption,
   type InputFormat,
+  type LayoutSettings,
   type SourceImage,
 } from "./lib/spec";
 import { screenCandidates, type CandidateFile, type RejectedCandidate } from "./lib/validation";
@@ -102,6 +109,14 @@ function newId(): string {
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function parseMillimetres(raw: string, minimum: number, maximum: number): number | null {
+  const text = raw.trim();
+  if (text === "") return null;
+  const value = Number(text);
+  if (!Number.isFinite(value) || value < minimum || value > maximum) return null;
+  return Math.round(value * 100) / 100;
 }
 
 const STATUS_LABEL: Record<RowStatus, string> = {
@@ -204,6 +219,11 @@ function OutputPanel({
 function App() {
   const [rows, setRows] = useState<PrintRow[]>([]);
   const [copies, setCopies] = useState<number>(COPIES.defaultValue);
+  const [sizeOption, setSizeOption] = useState<CardSizeOption>("standard");
+  const [layoutSettings, setLayoutSettings] = useState<LayoutSettings>({ ...DEFAULT_LAYOUT_SETTINGS });
+  const [customWidthInput, setCustomWidthInput] = useState(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.cardWidthMm));
+  const [customHeightInput, setCustomHeightInput] = useState(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.cardHeightMm));
+  const [gapInput, setGapInput] = useState(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.gapMm));
   const [agreed, setAgreed] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
   const [outputs, setOutputs] = useState<Outputs | null>(null);
@@ -368,6 +388,11 @@ function App() {
     setOperationError(null);
     setPreviewPage(0);
     setCopies(COPIES.defaultValue);
+    setSizeOption("standard");
+    setLayoutSettings({ ...DEFAULT_LAYOUT_SETTINGS });
+    setCustomWidthInput(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.cardWidthMm));
+    setCustomHeightInput(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.cardHeightMm));
+    setGapInput(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.gapMm));
   }
 
   function changeCopies(next: number) {
@@ -377,6 +402,51 @@ function App() {
     setCopies(value);
     invalidateOutputs();
     setPreviewPage(0);
+  }
+
+  function changeLayoutSettings(next: LayoutSettings) {
+    if (isProcessing) return;
+    if (
+      next.cardWidthMm === layoutSettings.cardWidthMm
+      && next.cardHeightMm === layoutSettings.cardHeightMm
+      && next.gapMm === layoutSettings.gapMm
+    ) return;
+    setLayoutSettings(next);
+    invalidateOutputs();
+    setPreviewPage(0);
+  }
+
+  function changeSizeOption(next: CardSizeOption) {
+    if (isProcessing || next === sizeOption) return;
+    setSizeOption(next);
+    if (next === "custom") {
+      setCustomWidthInput(formatMillimetres(layoutSettings.cardWidthMm));
+      setCustomHeightInput(formatMillimetres(layoutSettings.cardHeightMm));
+      return;
+    }
+    const preset = CARD_SIZE_PRESETS.find((option) => option.id === next);
+    if (!preset) return;
+    setCustomWidthInput(formatMillimetres(preset.widthMm));
+    setCustomHeightInput(formatMillimetres(preset.heightMm));
+    changeLayoutSettings({ ...layoutSettings, cardWidthMm: preset.widthMm, cardHeightMm: preset.heightMm });
+  }
+
+  function changeCustomWidth(raw: string) {
+    setCustomWidthInput(raw);
+    const value = parseMillimetres(raw, LAYOUT_LIMITS.minCardWidthMm, LAYOUT_LIMITS.maxCardWidthMm);
+    if (value !== null) changeLayoutSettings({ ...layoutSettings, cardWidthMm: value });
+  }
+
+  function changeCustomHeight(raw: string) {
+    setCustomHeightInput(raw);
+    const value = parseMillimetres(raw, LAYOUT_LIMITS.minCardHeightMm, LAYOUT_LIMITS.maxCardHeightMm);
+    if (value !== null) changeLayoutSettings({ ...layoutSettings, cardHeightMm: value });
+  }
+
+  function changeGap(raw: string) {
+    setGapInput(raw);
+    const value = parseMillimetres(raw, LAYOUT_LIMITS.minGapMm, LAYOUT_LIMITS.maxGapMm);
+    if (value !== null) changeLayoutSettings({ ...layoutSettings, gapMm: value });
   }
 
   async function handleGenerate() {
@@ -438,11 +508,11 @@ function App() {
 
       setProgress({ phase: "docx" });
       await nextFrame();
-      const docx = await generateDocx(successful, copies);
+      const docx = await generateDocx(successful, copies, layoutSettings);
       if (op !== operationId.current) return;
       setProgress({ phase: "pdf" });
       await nextFrame();
-      const pdf = await generatePdf(successful, copies);
+      const pdf = await generatePdf(successful, copies, layoutSettings);
       if (op !== operationId.current) return;
       if (docx.pageCount !== pdf.pageCount) throw new Error("exporter page count mismatch");
 
@@ -483,15 +553,31 @@ function App() {
 
   const failedCount = rows.filter((row) => row.status === "failed").length;
   const validRows = useMemo(() => rows.filter((row) => row.status !== "failed"), [rows]);
+  const previewGrid = useMemo(() => buildGrid(layoutSettings), [layoutSettings]);
   const previewLayout = useMemo(() => {
     const dimensions = validRows.map((row) =>
       row.result ? { width: row.result.card.width, height: row.result.card.height } : { width: 471, height: 656 },
     );
-    return buildLayout(dimensions, copies);
-  }, [validRows, copies]);
+    return buildLayout(dimensions, copies, layoutSettings);
+  }, [validRows, copies, layoutSettings]);
   const currentPreviewPage = Math.min(previewPage, Math.max(previewLayout.length - 1, 0));
   const previewPlacements = previewLayout[currentPreviewPage]?.placements ?? [];
   const placementBySlot = new Map(previewPlacements.map((placement) => [placement.slotIndex, placement]));
+  const gapValue = parseMillimetres(gapInput, LAYOUT_LIMITS.minGapMm, LAYOUT_LIMITS.maxGapMm);
+  const customWidthValue = parseMillimetres(
+    customWidthInput,
+    LAYOUT_LIMITS.minCardWidthMm,
+    LAYOUT_LIMITS.maxCardWidthMm,
+  );
+  const customHeightValue = parseMillimetres(
+    customHeightInput,
+    LAYOUT_LIMITS.minCardHeightMm,
+    LAYOUT_LIMITS.maxCardHeightMm,
+  );
+  const customWidthInvalid = sizeOption === "custom" && customWidthValue === null;
+  const customHeightInvalid = sizeOption === "custom" && customHeightValue === null;
+  const gapInvalid = gapValue === null;
+  const layoutInputsValid = !customWidthInvalid && !customHeightInvalid && !gapInvalid;
   const progressPercent =
     progress?.phase === "images" ? Math.round((progress.current / progress.total) * 100) : 100;
 
@@ -669,6 +755,94 @@ function App() {
               </div>
             </section>
 
+            <section className="layout-settings" aria-labelledby="layout-title">
+              <div className="layout-head">
+                <div>
+                  <h2 id="layout-title">卡牌尺寸与间距</h2>
+                  <p>保持卡图比例，修改后自动重新分页。</p>
+                </div>
+                <span className="layout-summary">每页最多 {previewGrid.columns} × {previewGrid.rows} 张</span>
+              </div>
+              <div className="layout-fields">
+                <div className="layout-field">
+                  <label className="field-label" htmlFor="card-size-preset">卡牌尺寸</label>
+                  <select
+                    id="card-size-preset"
+                    className="size-select"
+                    value={sizeOption}
+                    onChange={(event) => changeSizeOption(event.target.value as CardSizeOption)}
+                    disabled={isProcessing}
+                  >
+                    {CARD_SIZE_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>{preset.label}</option>
+                    ))}
+                    <option value="custom">自定义长宽</option>
+                  </select>
+                </div>
+                {sizeOption === "custom" && (
+                  <div className="dimension-pair" role="group" aria-label="自定义卡牌长宽">
+                    <label className={`mm-field ${customWidthInvalid ? "has-error" : ""}`}>
+                      <span>宽</span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        step="0.5"
+                        min={LAYOUT_LIMITS.minCardWidthMm}
+                        max={LAYOUT_LIMITS.maxCardWidthMm}
+                        value={customWidthInput}
+                        onChange={(event) => changeCustomWidth(event.target.value)}
+                        onBlur={() => setCustomWidthInput(formatMillimetres(layoutSettings.cardWidthMm))}
+                        disabled={isProcessing}
+                        aria-label="自定义卡牌宽度（毫米）"
+                        aria-invalid={customWidthInvalid}
+                      />
+                      <span>mm</span>
+                    </label>
+                    <span className="mm-times" aria-hidden="true">×</span>
+                    <label className={`mm-field ${customHeightInvalid ? "has-error" : ""}`}>
+                      <span>高</span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        step="0.5"
+                        min={LAYOUT_LIMITS.minCardHeightMm}
+                        max={LAYOUT_LIMITS.maxCardHeightMm}
+                        value={customHeightInput}
+                        onChange={(event) => changeCustomHeight(event.target.value)}
+                        onBlur={() => setCustomHeightInput(formatMillimetres(layoutSettings.cardHeightMm))}
+                        disabled={isProcessing}
+                        aria-label="自定义卡牌高度（毫米）"
+                        aria-invalid={customHeightInvalid}
+                      />
+                      <span>mm</span>
+                    </label>
+                  </div>
+                )}
+                <label className={`mm-field gap-field ${gapInvalid ? "has-error" : ""}`}>
+                  <span>间距</span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    min={LAYOUT_LIMITS.minGapMm}
+                    max={LAYOUT_LIMITS.maxGapMm}
+                    value={gapInput}
+                    onChange={(event) => changeGap(event.target.value)}
+                    onBlur={() => setGapInput(formatMillimetres(layoutSettings.gapMm))}
+                    disabled={isProcessing}
+                    aria-label="卡与卡的间距（毫米）"
+                    aria-invalid={gapInvalid}
+                  />
+                  <span>mm</span>
+                </label>
+              </div>
+              {!layoutInputsValid && (
+                <p className="layout-error" role="alert">
+                  输入超出范围：宽 {LAYOUT_LIMITS.minCardWidthMm}–{LAYOUT_LIMITS.maxCardWidthMm} mm，高 {LAYOUT_LIMITS.minCardHeightMm}–{LAYOUT_LIMITS.maxCardHeightMm} mm，间距 {LAYOUT_LIMITS.minGapMm}–{LAYOUT_LIMITS.maxGapMm} mm。离开输入框会恢复上次可用值。
+                </p>
+              )}
+            </section>
+
             <div className="consent-row">
               <label className="check-label">
                 <input
@@ -687,7 +861,7 @@ function App() {
               type="button"
               className={`generate-button ${isProcessing ? "is-working" : ""} ${outputs ? "has-output" : ""}`}
               onClick={() => void handleGenerate()}
-              disabled={isProcessing || rows.length === 0 || !agreed}
+              disabled={isProcessing || rows.length === 0 || !agreed || !layoutInputsValid}
             >
               {isProcessing && <span className="spinner light-spinner" aria-hidden="true" />}
               <span>
@@ -704,10 +878,12 @@ function App() {
             </button>
             {rows.length > 0 && (
               <p className="under-button">
-                {!agreed
+                {!layoutInputsValid
+                  ? "请先把尺寸或间距修正到允许范围。"
+                  : !agreed
                   ? "勾选上方确认后即可生成。"
                   : outputs
-                    ? `已排好 ${outputs.pages} 页；增删图片或改份数后需重新生成。`
+                    ? `已排好 ${outputs.pages} 页；增删图片、改份数或布局后需重新生成。`
                     : `当前 ${validRows.length} 款 × ${copies} 份 = ${validRows.length * copies} 张，将排成 ${Math.max(previewLayout.length, 0)} 页。`}
               </p>
             )}
@@ -749,15 +925,25 @@ function App() {
             </div>
 
             <div className="sheet-stage">
-              <div className={`sheet ${validRows.length === 0 ? "is-empty" : ""}`} aria-label={`第一页打印预览，共 ${previewLayout.length} 页`}>
+              <div className={`sheet ${validRows.length === 0 ? "is-empty" : ""}`} aria-label={`第 ${currentPreviewPage + 1} 页打印预览，共 ${previewLayout.length} 页`}>
                 <div className="sheet-grid">
-                  {Array.from({ length: GRID.cols * GRID.rows }, (_, slotIndex) => {
+                  {Array.from({ length: previewGrid.slotsPerPage }, (_, slotIndex) => {
                     const placement = placementBySlot.get(slotIndex);
-                    const row = placement ? validRows[placement.cardIndex] : undefined;
-                    const source = row ? row.result?.previewUrl ?? row.previewUrl : null;
+                    const cardRow = placement ? validRows[placement.cardIndex] : undefined;
+                    const source = cardRow ? cardRow.result?.previewUrl ?? cardRow.previewUrl : null;
+                    const columnIndex = slotIndex % previewGrid.columns;
+                    const rowIndex = Math.floor(slotIndex / previewGrid.columns);
+                    const leftMm = previewGrid.leftMm + columnIndex * (previewGrid.cardWidthMm + previewGrid.gapMm);
+                    const topMm = previewGrid.topMm + rowIndex * (previewGrid.cardHeightMm + previewGrid.gapMm);
+                    const slotStyle = {
+                      left: `${(leftMm / PAGE.widthMm) * 100}%`,
+                      top: `${(topMm / PAGE.heightMm) * 100}%`,
+                      width: `${(previewGrid.cardWidthMm / PAGE.widthMm) * 100}%`,
+                      height: `${(previewGrid.cardHeightMm / PAGE.heightMm) * 100}%`,
+                    };
                     return (
-                      <div className={`sheet-cell ${row ? "is-filled" : ""}`} key={slotIndex}>
-                        {row && source ? (
+                      <div className={`sheet-cell ${cardRow ? "is-filled" : ""}`} key={slotIndex} style={slotStyle}>
+                        {cardRow && source ? (
                           <img src={source} alt="" draggable={false} />
                         ) : (
                           <span className="ghost-number" aria-hidden="true">{String(slotIndex + 1).padStart(2, "0")}</span>
@@ -769,7 +955,9 @@ function App() {
               </div>
             </div>
             <div className="sheet-meta">
-              <span>A4 竖版 · 3 × 3 · 卡位 63 × 88 mm</span>
+              <span>
+                A4 竖版 · {previewGrid.columns} × {previewGrid.rows} 张/页 · 卡位 {formatMillimetres(layoutSettings.cardWidthMm)} × {formatMillimetres(layoutSettings.cardHeightMm)} mm · 间距 {formatMillimetres(layoutSettings.gapMm)} mm
+              </span>
               {previewLayout.length > 1 && (
                 <div className="page-switcher" aria-label="切换预览页">
                   <button
@@ -861,7 +1049,7 @@ function App() {
       </section>
 
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.4.1</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.5.0</span>
         <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>仅作个人合法打印</span>
       </footer>
 

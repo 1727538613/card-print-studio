@@ -28,9 +28,7 @@ NS = {
 }
 EMU_PER_MM = 36_000
 PAGE_MM = (210, 297)
-SLOT_MM = (63, 88)
-GAP_MM = 4
-LEFT_MM, TOP_MM = 6.5, 12.5
+SAFE_MARGIN_MM = (6.5, 12.5)
 PT_PER_MM = 72 / 25.4
 
 CASES = [
@@ -38,6 +36,14 @@ CASES = [
     {"name": "twelve-designs-4copies", "pages": [9, 9, 9, 9, 9, 3], "copies": 4, "unique_images": 12},
     {"name": "three-designs-9copies", "pages": [9, 9, 9], "copies": 9, "unique_images": 3},
     {"name": "portrait-screenshot", "pages": [4], "copies": 4, "unique_images": 1},
+    {
+        "name": "custom-layout",
+        "pages": [12, 4],
+        "copies": 4,
+        "unique_images": 4,
+        "card_size_mm": [46, 66],
+        "gap_mm": 3,
+    },
 ]
 
 
@@ -95,6 +101,21 @@ def check_case(directory: Path, case: dict) -> dict:
     assert docx_path.is_file() and pdf_path.is_file(), f"missing exported {name}"
     expected_counts = case["pages"]
     total = sum(expected_counts)
+    card_width, card_height = case.get("card_size_mm", (63, 88))
+    gap = case.get("gap_mm", 4)
+    usable_width = PAGE_MM[0] - 2 * SAFE_MARGIN_MM[0]
+    usable_height = PAGE_MM[1] - 2 * SAFE_MARGIN_MM[1]
+    cols = int((usable_width + gap) / (card_width + gap) + 1e-9)
+    rows = int((usable_height + gap) / (card_height + gap) + 1e-9)
+    assert cols >= 1 and rows >= 1
+    block_width = cols * card_width + (cols - 1) * gap
+    block_height = rows * card_height + (rows - 1) * gap
+    left = (PAGE_MM[0] - block_width) / 2
+    top = (PAGE_MM[1] - block_height) / 2
+    slots_per_page = cols * rows
+    assert len(expected_counts) == (total + slots_per_page - 1) // slots_per_page
+    assert all(count == slots_per_page for count in expected_counts[:-1])
+    assert 0 < expected_counts[-1] <= slots_per_page
     hits = {
         "name": name,
         "exportedPages": len(expected_counts),
@@ -138,14 +159,14 @@ def check_case(directory: Path, case: dict) -> dict:
                 pw, ph = dims[media_name]
                 extent = anchor.find("wp:extent", NS)
                 width, height = int(extent.get("cx")) / EMU_PER_MM, int(extent.get("cy")) / EMU_PER_MM
-                expected_scale = min(SLOT_MM[0] / pw, SLOT_MM[1] / ph)
+                expected_scale = min(card_width / pw, card_height / ph)
                 assert close(width, pw * expected_scale) and close(height, ph * expected_scale)
-                assert width <= SLOT_MM[0] + 1e-5 and height <= SLOT_MM[1] + 1e-5
+                assert width <= card_width + 1e-5 and height <= card_height + 1e-5
                 x = int(anchor.find("wp:positionH/wp:posOffset", NS).text) / EMU_PER_MM
                 y = int(anchor.find("wp:positionV/wp:posOffset", NS).text) / EMU_PER_MM
-                col, row = slot % 3, slot // 3
-                expected_x = LEFT_MM + col * (SLOT_MM[0] + GAP_MM) + (SLOT_MM[0] - width) / 2
-                expected_y = TOP_MM + row * (SLOT_MM[1] + GAP_MM) + (SLOT_MM[1] - height) / 2
+                col, row = slot % cols, slot // cols
+                expected_x = left + col * (card_width + gap) + (card_width - width) / 2
+                expected_y = top + row * (card_height + gap) + (card_height - height) / 2
                 assert close(x, expected_x) and close(y, expected_y), (name, media_name, x, expected_x, y, expected_y)
                 assert anchor.find("wp:wrapNone", NS) is not None
                 assert anchor.get("behindDoc") in (None, "0", "false")

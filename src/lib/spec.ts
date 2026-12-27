@@ -5,14 +5,40 @@
  */
 export const PAGE = { widthMm: 210, heightMm: 297 } as const;
 
+/** The historical fixed template, kept as the default layout and API contract. */
+export const DEFAULT_PAGE_MARGIN = { xMm: 6.5, yMm: 12.5 } as const;
+export const DEFAULT_LAYOUT_SETTINGS = { cardWidthMm: 63, cardHeightMm: 88, gapMm: 4 } as const;
+
+export type LayoutSettings = {
+  cardWidthMm: number;
+  cardHeightMm: number;
+  gapMm: number;
+};
+
+export const CARD_SIZE_PRESETS = [
+  { id: "standard", label: "标准 63 × 88 mm", widthMm: 63, heightMm: 88 },
+  { id: "small", label: "小号 59 × 86 mm", widthMm: 59, heightMm: 86 },
+] as const;
+export type CardSizePresetId = (typeof CARD_SIZE_PRESETS)[number]["id"];
+export type CardSizeOption = CardSizePresetId | "custom";
+
+export const LAYOUT_LIMITS = {
+  minCardWidthMm: 30,
+  maxCardWidthMm: 197,
+  minCardHeightMm: 40,
+  maxCardHeightMm: 272,
+  minGapMm: 0,
+  maxGapMm: 30,
+} as const;
+
 export const GRID = {
   cols: 3,
   rows: 3,
   slotWidthMm: 63,
   slotHeightMm: 88,
   gapMm: 4,
-  leftMm: 6.5,
-  topMm: 12.5,
+  leftMm: DEFAULT_PAGE_MARGIN.xMm,
+  topMm: DEFAULT_PAGE_MARGIN.yMm,
 } as const;
 
 export const COPIES = { min: 1, max: 9, defaultValue: 4 } as const;
@@ -75,14 +101,87 @@ export function clampCopies(value: number): number {
   return Math.min(COPIES.max, Math.max(COPIES.min, Math.round(value)));
 }
 
-/** Fit the whole card into the slot without cropping or distorting it. */
-export function fitCardInSlot(pixelWidth: number, pixelHeight: number) {
+export function formatMillimetres(value: number): string {
+  return Number(value.toFixed(2)).toString();
+}
+
+function assertValidLayout(settings: LayoutSettings): void {
+  const { cardWidthMm, cardHeightMm, gapMm } = settings;
+  if (![cardWidthMm, cardHeightMm, gapMm].every(Number.isFinite)) {
+    throw new Error("卡牌尺寸和间距必须是有效数字。");
+  }
+  if (cardWidthMm < LAYOUT_LIMITS.minCardWidthMm || cardWidthMm > LAYOUT_LIMITS.maxCardWidthMm) {
+    throw new Error(`卡牌宽度需在 ${LAYOUT_LIMITS.minCardWidthMm}–${LAYOUT_LIMITS.maxCardWidthMm} mm 之间。`);
+  }
+  if (cardHeightMm < LAYOUT_LIMITS.minCardHeightMm || cardHeightMm > LAYOUT_LIMITS.maxCardHeightMm) {
+    throw new Error(`卡牌高度需在 ${LAYOUT_LIMITS.minCardHeightMm}–${LAYOUT_LIMITS.maxCardHeightMm} mm 之间。`);
+  }
+  if (gapMm < LAYOUT_LIMITS.minGapMm || gapMm > LAYOUT_LIMITS.maxGapMm) {
+    throw new Error(`卡间距需在 ${LAYOUT_LIMITS.minGapMm}–${LAYOUT_LIMITS.maxGapMm} mm 之间。`);
+  }
+}
+
+export type SheetGrid = {
+  columns: number;
+  rows: number;
+  slotsPerPage: number;
+  cardWidthMm: number;
+  cardHeightMm: number;
+  gapMm: number;
+  /** Top-left of the centered grid of target card boxes. */
+  leftMm: number;
+  topMm: number;
+  /** Width/height of the full grid block (excluding the paper's safety margin). */
+  widthMm: number;
+  heightMm: number;
+};
+
+/**
+ * Derive how many target card boxes fit across/down A4 while reserving the
+ * original safe margins (6.5mm left/right, 12.5mm top/bottom). The grid is
+ * always centered; the default 63×88 boxes with a 4mm gap produce the exact
+ * historical 3×3 layout at x=6.5/y=12.5.
+ */
+export function buildGrid(settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS): SheetGrid {
+  assertValidLayout(settings);
+  const { cardWidthMm, cardHeightMm, gapMm } = settings;
+  const usableWidth = PAGE.widthMm - 2 * DEFAULT_PAGE_MARGIN.xMm;
+  const usableHeight = PAGE.heightMm - 2 * DEFAULT_PAGE_MARGIN.yMm;
+  // Small epsilon keeps an exact fit from falling to the previous count due
+  // to floating point (for example decimal custom sizes or the 4mm default).
+  const columns = Math.floor((usableWidth + gapMm) / (cardWidthMm + gapMm) + 1e-9);
+  const rows = Math.floor((usableHeight + gapMm) / (cardHeightMm + gapMm) + 1e-9);
+  if (columns < 1 || rows < 1) {
+    throw new Error("当前卡牌尺寸放不进 A4 的可用区域，请调小尺寸或间距。");
+  }
+  const widthMm = columns * cardWidthMm + (columns - 1) * gapMm;
+  const heightMm = rows * cardHeightMm + (rows - 1) * gapMm;
+  return {
+    columns,
+    rows,
+    slotsPerPage: columns * rows,
+    cardWidthMm,
+    cardHeightMm,
+    gapMm,
+    leftMm: (PAGE.widthMm - widthMm) / 2,
+    topMm: (PAGE.heightMm - heightMm) / 2,
+    widthMm,
+    heightMm,
+  };
+}
+
+/** Fit the whole card into the selected target box without cropping or distortion. */
+export function fitCardInSlot(
+  pixelWidth: number,
+  pixelHeight: number,
+  size: Pick<LayoutSettings, "cardWidthMm" | "cardHeightMm"> = DEFAULT_LAYOUT_SETTINGS,
+) {
   if (pixelWidth <= 0 || pixelHeight <= 0) {
     throw new Error("Card dimensions must be positive.");
   }
   const scale = Math.min(
-    GRID.slotWidthMm / pixelWidth,
-    GRID.slotHeightMm / pixelHeight,
+    size.cardWidthMm / pixelWidth,
+    size.cardHeightMm / pixelHeight,
   );
   return { widthMm: pixelWidth * scale, heightMm: pixelHeight * scale };
 }
@@ -94,11 +193,13 @@ export function fitCardInSlot(pixelWidth: number, pixelHeight: number) {
 export function buildLayout(
   dimensions: ReadonlyArray<{ width: number; height: number }>,
   copies: number,
+  settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS,
 ): PageLayout[] {
   if (!Number.isInteger(copies) || copies < COPIES.min || copies > COPIES.max) {
     throw new Error("份数必须是 1–9 的整数。");
   }
   if (dimensions.length === 0) return [];
+  const grid = buildGrid(settings);
 
   const sequence: Array<{ cardIndex: number; copyIndex: number }> = [];
   for (let cardIndex = 0; cardIndex < dimensions.length; cardIndex += 1) {
@@ -108,7 +209,7 @@ export function buildLayout(
   }
 
   const pages: PageLayout[] = [];
-  const slotsPerPage = GRID.cols * GRID.rows;
+  const slotsPerPage = grid.slotsPerPage;
   for (let start = 0; start < sequence.length; start += slotsPerPage) {
     const pageIndex = pages.length;
     const placements: Placement[] = [];
@@ -116,16 +217,16 @@ export function buildLayout(
       const flatIndex = start + offset;
       const { cardIndex, copyIndex } = sequence[flatIndex];
       const dims = dimensions[cardIndex];
-      const size = fitCardInSlot(dims.width, dims.height);
-      const row = Math.floor(offset / GRID.cols);
-      const col = offset % GRID.cols;
+      const size = fitCardInSlot(dims.width, dims.height, settings);
+      const row = Math.floor(offset / grid.columns);
+      const col = offset % grid.columns;
       placements.push({
         pageIndex,
         slotIndex: offset,
         cardIndex,
         copyIndex,
-        xMm: GRID.leftMm + col * (GRID.slotWidthMm + GRID.gapMm) + (GRID.slotWidthMm - size.widthMm) / 2,
-        yMm: GRID.topMm + row * (GRID.slotHeightMm + GRID.gapMm) + (GRID.slotHeightMm - size.heightMm) / 2,
+        xMm: grid.leftMm + col * (grid.cardWidthMm + grid.gapMm) + (grid.cardWidthMm - size.widthMm) / 2,
+        yMm: grid.topMm + row * (grid.cardHeightMm + grid.gapMm) + (grid.cardHeightMm - size.heightMm) / 2,
         widthMm: size.widthMm,
         heightMm: size.heightMm,
       });
@@ -135,9 +236,9 @@ export function buildLayout(
   return pages;
 }
 
-export function pageCountFor(designCount: number, copies: number): number {
+export function pageCountFor(designCount: number, copies: number, settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS): number {
   if (designCount <= 0) return 0;
-  return Math.ceil((designCount * copies) / (GRID.cols * GRID.rows));
+  return Math.ceil((designCount * copies) / buildGrid(settings).slotsPerPage);
 }
 
 export function formatBytes(bytes: number): string {
