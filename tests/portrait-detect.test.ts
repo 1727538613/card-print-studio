@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { detectCardCrop, type CropBox, type RgbaImage } from "../src/lib/detect";
 import {
   alignScreenshotBoxToPixels,
+  findCenteredFramedScreenshotCard,
   findEdgeSpanningScreenshotCard,
   findPortraitScreenshotCard,
   tightenSoftHaloBoxToPixels,
@@ -167,6 +168,73 @@ describe("portrait screenshot card finder", () => {
     if (detected.ok) expect(detected.box).toEqual({ x: 0, y: top, width, height: cardHeight });
   }, 15_000);
 
+  it("keeps a full-width metallic bezel when the colour model sees only the vivid centre", () => {
+    const width = 480;
+    const height = 820;
+    const outer = { x: 0, y: 74, width, height: 674 };
+    const thickness = 16;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        if (y < outer.y || y >= outer.y + outer.height) {
+          setPixel(rgba, width, x, y, 4, 5, 7);
+        } else if (x < thickness || x >= width - thickness || y < outer.y + thickness || y >= outer.y + outer.height - thickness) {
+          setPixel(rgba, width, x, y, 74, 78, 84);
+        } else {
+          const cell = (Math.floor(x / 17) + Math.floor(y / 19)) % 2;
+          setPixel(rgba, width, x, y, cell === 0 ? 232 - (x % 19) : 42 + (y % 23), cell === 0 ? 173 + (y % 29) : 92, cell === 0 ? 84 : 151 - (x % 31));
+        }
+      }
+    }
+    const image = { width, height, data: rgba };
+    expect(findEdgeSpanningScreenshotCard(image)?.box).toEqual(outer);
+    const found = findPortraitScreenshotCard(image);
+    // The colour component stops at the richer x=16…463 centre; the spanning
+    // outer bezel is larger and closer to card proportions, so it must win.
+    expect(found?.box).toEqual(outer);
+  }, 15_000);
+
+  it("finds a centered metallic bezel on a cluttered dark game screen", () => {
+    const width = 360;
+    const height = 640;
+    const outer = { x: 56, y: 133, width: 248, height: 362 };
+    const frame = 8;
+    const groove = 2;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        // Dark game UI with unrelated bright stripes/icons. These must not be
+        // mistaken for the card frame or pull its bezel outward.
+        let r = 15 + (x % 5);
+        let g = 18 + (y % 3);
+        let b = 26 + ((x + y) % 4);
+        if ((y >= 38 && y <= 43 && x > 42 && x < 300) || (x >= 16 && x <= 20 && y > 120 && y < 520)) {
+          r = 68; g = 83; b = 101;
+        }
+        const insideOuter = x >= outer.x && x < outer.x + outer.width && y >= outer.y && y < outer.y + outer.height;
+        if (insideOuter) {
+          const depth = Math.min(x - outer.x, outer.x + outer.width - 1 - x, y - outer.y, outer.y + outer.height - 1 - y);
+          if (depth < frame) {
+            r = 112; g = 119; b = 133;
+          } else if (depth < frame + groove) {
+            r = 22; g = 18; b = 32;
+          } else {
+            const cell = (Math.floor((x - outer.x) / 13) + Math.floor((y - outer.y) / 17)) % 2;
+            r = cell === 0 ? 228 - (x % 23) : 41 + (y % 29);
+            g = cell === 0 ? 184 + (y % 31) : 88;
+            b = cell === 0 ? 100 : 177 - (x % 27);
+          }
+        } else if (y >= outer.y + outer.height + 12 && y <= outer.y + outer.height + 13 && x >= outer.x && x < outer.x + outer.width) {
+          // A detached thin UI stripe lies within the outward search radius.
+          r = 92; g = 85; b = 80;
+        }
+        setPixel(rgba, width, x, y, r, g, b);
+      }
+    }
+    const image = { width, height, data: rgba };
+    expect(findCenteredFramedScreenshotCard(image)?.box).toEqual(outer);
+  }, 15_000);
+
   it("snaps a rounded screenshot box to the exact original border pixels", () => {
     const width = 600;
     const height = 900;
@@ -193,6 +261,24 @@ describe("portrait screenshot card finder", () => {
     const fullBleed = alignScreenshotBoxToPixels({ width, height, data: rgba }, { ...card, x: 0, width });
     expect(fullBleed.x).toBe(0);
     expect(fullBleed.width).toBe(width);
+  });
+
+  it("keeps an already exact border even when a nearby UI stripe is stronger", () => {
+    const width = 320;
+    const height = 480;
+    const card = { x: 52, y: 84, width: 216, height: 302 };
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let value = 30;
+        if (x >= card.x && x < card.x + card.width && y >= card.y && y < card.y + card.height) value = 200;
+        if (y === card.y + card.height + 8 || y === card.y + card.height + 9) value = 245;
+        setPixel(rgba, width, x, y, value, value, value);
+      }
+    }
+    // The mapped box is already on the real edge. A brighter full-width UI
+    // stripe eight pixels below must not pull the bottom outward.
+    expect(alignScreenshotBoxToPixels({ width, height, data: rgba }, card)).toEqual(card);
   });
 
   it("trims only the faint tail of a soft glow at half border brightness", () => {
