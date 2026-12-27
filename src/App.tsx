@@ -1049,7 +1049,7 @@ function App() {
       </section>
 
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.5.0</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.5.1</span>
         <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>仅作个人合法打印</span>
       </footer>
 

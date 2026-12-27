@@ -455,7 +455,7 @@ try {
     const gapInput = page.locator('input[aria-label="卡与卡的间距（毫米）"]');
     assert.deepEqual(await page.locator("#card-size-preset option").allInnerTexts(), [
       "标准 63 × 88 mm",
-      "小号 59 × 86 mm",
+      "小号（游戏王）59×86mm",
       "自定义长宽",
     ]);
     assert.match(await meta.innerText(), /3 × 3 张\/页 · 卡位 63 × 88 mm · 间距 4 mm/);

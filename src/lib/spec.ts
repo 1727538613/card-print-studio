@@ -17,7 +17,7 @@ export type LayoutSettings = {
 
 export const CARD_SIZE_PRESETS = [
   { id: "standard", label: "标准 63 × 88 mm", widthMm: 63, heightMm: 88 },
-  { id: "small", label: "小号 59 × 86 mm", widthMm: 59, heightMm: 86 },
+  { id: "small", label: "小号（游戏王）59×86mm", widthMm: 59, heightMm: 86 },
 ] as const;
 export type CardSizePresetId = (typeof CARD_SIZE_PRESETS)[number]["id"];
 export type CardSizeOption = CardSizePresetId | "custom";
