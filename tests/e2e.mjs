@@ -399,6 +399,51 @@ try {
     console.log("PASS scenario 5 video cover and creator links", report.scenarios.videoLinks);
     await context.close();
   }
+
+  // ── Scenario 6: older phone WebViews without Blob.arrayBuffer ──
+  {
+    const vp = { width: 390, height: 844 };
+    const { context, page, consoleErrors, pageErrors, requests } = await newPage(vp);
+    await page.addInitScript(() => {
+      Object.defineProperty(Blob.prototype, "arrayBuffer", { value: undefined, configurable: true });
+    });
+    await open(page);
+    assert.equal(await page.evaluate(() => typeof Blob.prototype.arrayBuffer), "undefined");
+    const baseline = requests.filter((r) => r.url.startsWith("http")).length;
+    // One cropped screenshot and one already-finished card cover both byte-read
+    // paths: image-to-PNG canvas output and raw ready-card bytes.
+    await page.locator("#card-files").setInputFiles([fixture("portrait-demo.png"), fixture("demo-01-sky.png")]);
+    await page.locator(".file-row").nth(1).waitFor();
+    assert.equal(await page.locator(".file-row").count(), 2);
+    assert.equal(await page.locator(".notice-warning").count(), 0);
+    assert.match(await page.locator(".file-row").nth(0).innerText(), /待生成/);
+    assert.match(await page.locator(".file-row").nth(1).innerText(), /待生成/);
+    await page.locator(".check-label").click();
+    await page.locator(".generate-button").click();
+    await page.locator(".outputs").waitFor({ state: "visible", timeout: 90_000 });
+    await page.waitForTimeout(300);
+    assert.match(await page.locator(".success-line").innerText(), /2 款 × 4 份 · 共 8 张 · 1 页/);
+    assert.equal(await page.locator(".file-row.status-cropped").count(), 1);
+    assert.equal(await page.locator(".file-row.status-ready").count(), 1);
+    assert.equal(await page.locator(".notice-warning").count(), 0);
+    assert.equal(await page.locator(".sheet-cell.is-filled").count(), 8);
+    assert.deepEqual(requests.filter((r) => r.url.startsWith("http")).slice(baseline), [], "legacy API fallback must stay local");
+    await page.screenshot({ path: path.join(artifacts, "mobile-legacy-webview-read-fallback.png"), fullPage: true });
+    await expectNoPageErrors("legacy WebView blob fallback", { consoleErrors, pageErrors });
+    report.scenarios.legacyBlobFallback = {
+      viewport: vp,
+      blobArrayBuffer: "undefined",
+      rows: 2,
+      statuses: ["cropped", "ready"],
+      generated: { designs: 2, copies: 4, placements: 8, pages: 1 },
+      screenshots: ["mobile-legacy-webview-read-fallback.png"],
+      networkRequestsAfterLoad: 0,
+      consoleErrors,
+      pageErrors,
+    };
+    console.log("PASS scenario 6 legacy WebView blob fallback", report.scenarios.legacyBlobFallback);
+    await context.close();
+  }
 } finally {
   await browser.close();
   await writeFile(path.join(artifacts, "report.json"), JSON.stringify(report, null, 2), "utf8");

@@ -1,4 +1,5 @@
 import { detectCardCrop, isReadyCardSize, type CropBox } from "./detect";
+import { readBlobBytes } from "./blob-bytes";
 import { alignScreenshotBoxToPixels, tightenSoftHaloBoxToPixels } from "./portrait-detect";
 import {
   REJECTED_CARD_MESSAGE,
@@ -33,7 +34,7 @@ function loadImageElement(url: string): Promise<HTMLImageElement> {
 async function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) throw new Error("canvas-encode-failed");
-  return new Uint8Array(await blob.arrayBuffer());
+  return readBlobBytes(blob);
 }
 
 function browserCanvas(width: number, height: number): { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D } {
@@ -82,7 +83,7 @@ export async function processImageFile(
         type = "png";
         finalPreviewUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
       } else {
-        bytes = new Uint8Array(await file.arrayBuffer());
+        bytes = await readBlobBytes(file);
         type = format;
       }
       return {

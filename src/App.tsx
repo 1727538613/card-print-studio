@@ -23,6 +23,7 @@ import {
   IconX,
 } from "./components/Icons";
 import { processImageFile } from "./lib/browser-process";
+import { readBlobPrefix } from "./lib/blob-bytes";
 import type { CropBox } from "./lib/detect";
 import { generateDocx } from "./lib/export-docx";
 import { generatePdf } from "./lib/export-pdf";
@@ -272,30 +273,55 @@ function App() {
     if (fileList.length === 0 || isProcessing || isReadingFiles) return;
     setIsReadingFiles(true);
     try {
-      const candidates: BrowserCandidate[] = await Promise.all(
-        fileList.map(async (file) => ({
-          file,
-          name: file.name,
-          size: file.size,
-          prefix: new Uint8Array(await file.slice(0, 12).arrayBuffer()),
-        })),
-      );
-      const screened = screenCandidates(rows.map((row) => row.size), candidates);
-      setRejected(screened.rejected);
-      if (screened.accepted.length > 0) {
-        const additions: PrintRow[] = screened.accepted.map(({ candidate, format }) => ({
-          id: newId(),
-          file: candidate.file,
-          name: candidate.name,
-          size: candidate.size,
-          format,
-          previewUrl: trackUrl(URL.createObjectURL(candidate.file)),
-          status: "pending",
-        }));
-        invalidateOutputs();
-        setRows((previous) => [...previous, ...additions]);
-        setPreviewPage(0);
+      const candidates: BrowserCandidate[] = [];
+      const unreadable: RejectedCandidate[] = [];
+      // Keep one unreadable picker file from rejecting every other image in
+      // the same selection. This matters on phone galleries where one cloud
+      // item can lose its temporary content-URI permission.
+      for (const file of fileList) {
+        try {
+          candidates.push({
+            file,
+            name: file.name,
+            size: file.size,
+            prefix: await readBlobPrefix(file, 12),
+          });
+        } catch {
+          unreadable.push({
+            name: file.name || "所选的图片",
+            message: "读取文件时出了点问题，请重新选择一次。",
+          });
+        }
       }
+      const screened = screenCandidates(rows.map((row) => row.size), candidates);
+      const previewFailures: RejectedCandidate[] = [];
+      if (screened.accepted.length > 0) {
+        const additions: PrintRow[] = [];
+        for (const { candidate, format } of screened.accepted) {
+          try {
+            additions.push({
+              id: newId(),
+              file: candidate.file,
+              name: candidate.name,
+              size: candidate.size,
+              format,
+              previewUrl: trackUrl(URL.createObjectURL(candidate.file)),
+              status: "pending",
+            });
+          } catch {
+            previewFailures.push({
+              name: candidate.name || "所选的图片",
+              message: "读取文件时出了点问题，请重新选择一次。",
+            });
+          }
+        }
+        if (additions.length > 0) {
+          invalidateOutputs();
+          setRows((previous) => [...previous, ...additions]);
+          setPreviewPage(0);
+        }
+      }
+      setRejected([...screened.rejected, ...unreadable, ...previewFailures]);
     } catch {
       setRejected([{ name: "所选的图片", message: "读取文件时出了点问题，请重新选择一次。" }]);
     } finally {
@@ -835,7 +861,7 @@ function App() {
       </section>
 
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.4.0</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.4.1</span>
         <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>仅作个人合法打印</span>
       </footer>
 
