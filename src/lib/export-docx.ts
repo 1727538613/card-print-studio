@@ -15,6 +15,7 @@ import {
   buildLayout,
   buildGrid,
   formatMillimetres,
+  type CopyCounts,
   type LayoutSettings,
   type SourceImage,
 } from "./spec";
@@ -28,12 +29,13 @@ const PX_PER_MM = 96 / 25.4;
  */
 export async function generateDocx(
   cards: readonly SourceImage[],
-  copies: number,
+  copies: CopyCounts,
   settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS,
 ): Promise<{ blob: Blob; pageCount: number }> {
   const grid = buildGrid(settings);
   const pages = buildLayout(cards, copies, settings);
   if (cards.length === 0 || pages.length === 0) throw new Error("没有可排版的卡图。");
+  const totalSheets = pages.reduce((sum, page) => sum + page.placements.length, 0);
 
   const children = pages.map((page, pageIndex) => {
     const pictures = page.placements.map((placement) => {
@@ -77,7 +79,7 @@ export async function generateDocx(
   const doc = new Document({
     creator: "Card Print Assistant",
     title: "卡图打印稿",
-    description: `A4 竖版 · ${grid.columns}×${grid.rows} · 卡位 ${formatMillimetres(settings.cardWidthMm)}×${formatMillimetres(settings.cardHeightMm)} mm · 间距 ${formatMillimetres(settings.gapMm)} mm · 每款 ${copies} 份`,
+    description: `A4 竖版 · ${grid.columns}×${grid.rows} · 卡位 ${formatMillimetres(settings.cardWidthMm)}×${formatMillimetres(settings.cardHeightMm)} mm · 间距 ${formatMillimetres(settings.gapMm)} mm · 共 ${totalSheets} 张`,
     styles: {
       default: {
         document: {

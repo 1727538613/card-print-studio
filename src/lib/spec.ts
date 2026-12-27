@@ -42,6 +42,8 @@ export const GRID = {
 } as const;
 
 export const COPIES = { min: 1, max: 9, defaultValue: 4 } as const;
+/** A historical uniform count, or one count per uploaded design. */
+export type CopyCounts = number | readonly number[];
 
 export const LIMITS = {
   maxFiles: 20,
@@ -99,6 +101,28 @@ export const PT_PER_MM = 72 / 25.4;
 export function clampCopies(value: number): number {
   if (!Number.isFinite(value)) return COPIES.defaultValue;
   return Math.min(COPIES.max, Math.max(COPIES.min, Math.round(value)));
+}
+
+function resolveCopyCounts(designCount: number, copies: CopyCounts): number[] {
+  if (typeof copies === "number") {
+    if (!Number.isInteger(copies) || copies < COPIES.min || copies > COPIES.max) {
+      throw new Error("份数必须是 1–9 的整数。");
+    }
+    return Array.from({ length: designCount }, () => copies);
+  }
+  if (copies.length !== designCount) {
+    throw new Error("每张卡的打印份数数量必须与卡图数量一致。");
+  }
+  return copies.map((count) => {
+    if (!Number.isInteger(count) || count < COPIES.min || count > COPIES.max) {
+      throw new Error("每张卡的打印份数必须是 1–9 的整数。");
+    }
+    return count;
+  });
+}
+
+export function totalCopyCount(copies: CopyCounts): number {
+  return typeof copies === "number" ? copies : copies.reduce((sum, count) => sum + count, 0);
 }
 
 export function formatMillimetres(value: number): string {
@@ -188,22 +212,21 @@ export function fitCardInSlot(
 
 /**
  * Lay out uploaded designs in upload order. Each design is repeated
- * consecutively `copies` times, row-major, then flows onto more A4 pages.
+ * consecutively by its own count (or a historical uniform number), row-major,
+ * then flows onto more A4 pages.
  */
 export function buildLayout(
   dimensions: ReadonlyArray<{ width: number; height: number }>,
-  copies: number,
+  copies: CopyCounts,
   settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS,
 ): PageLayout[] {
-  if (!Number.isInteger(copies) || copies < COPIES.min || copies > COPIES.max) {
-    throw new Error("份数必须是 1–9 的整数。");
-  }
+  const counts = resolveCopyCounts(dimensions.length, copies);
   if (dimensions.length === 0) return [];
   const grid = buildGrid(settings);
 
   const sequence: Array<{ cardIndex: number; copyIndex: number }> = [];
   for (let cardIndex = 0; cardIndex < dimensions.length; cardIndex += 1) {
-    for (let copyIndex = 1; copyIndex <= copies; copyIndex += 1) {
+    for (let copyIndex = 1; copyIndex <= counts[cardIndex]; copyIndex += 1) {
       sequence.push({ cardIndex, copyIndex });
     }
   }
@@ -236,9 +259,9 @@ export function buildLayout(
   return pages;
 }
 
-export function pageCountFor(designCount: number, copies: number, settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS): number {
+export function pageCountFor(designCount: number, copies: CopyCounts, settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS): number {
   if (designCount <= 0) return 0;
-  return Math.ceil((designCount * copies) / buildGrid(settings).slotsPerPage);
+  return Math.ceil(totalCopyCount(resolveCopyCounts(designCount, copies)) / buildGrid(settings).slotsPerPage);
 }
 
 export function formatBytes(bytes: number): string {
@@ -247,6 +270,6 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
 }
 
-export function makeOutputBaseName(designCount: number, copies: number, pages: number): string {
-  return `卡图打印_A4_${designCount}款x${copies}份_${pages}页`;
+export function makeOutputBaseName(designCount: number, totalSheets: number, pages: number): string {
+  return `卡图打印_A4_${designCount}款_${totalSheets}张_${pages}页`;
 }

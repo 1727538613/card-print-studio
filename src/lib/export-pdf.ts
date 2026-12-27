@@ -6,6 +6,7 @@ import {
   buildGrid,
   buildLayout,
   formatMillimetres,
+  type CopyCounts,
   type LayoutSettings,
   type SourceImage,
 } from "./spec";
@@ -17,7 +18,7 @@ import {
  */
 export async function generatePdf(
   cards: readonly SourceImage[],
-  copies: number,
+  copies: CopyCounts,
   settings: LayoutSettings = DEFAULT_LAYOUT_SETTINGS,
 ): Promise<{ blob: Blob; pageCount: number }> {
   const grid = buildGrid(settings);

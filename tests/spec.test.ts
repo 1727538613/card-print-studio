@@ -12,7 +12,9 @@ import {
   fitCardInSlot,
   formatBytes,
   formatMillimetres,
+  makeOutputBaseName,
   pageCountFor,
+  totalCopyCount,
 } from "../src/lib/spec";
 
 const card471 = { width: 471, height: 656 };
@@ -231,5 +233,49 @@ describe("configurable card size and gap", () => {
     expect(formatMillimetres(63)).toBe("63");
     expect(formatMillimetres(63.5)).toBe("63.5");
     expect(formatMillimetres(4.25)).toBe("4.25");
+  });
+});
+
+describe("per-card print counts", () => {
+  it("prints each design its own count in upload order and paginates by the total", () => {
+    const cards = Array.from({ length: 4 }, () => card471);
+    const counts = [4, 1, 6, 9];
+    const pages = buildLayout(cards, counts);
+    expect(pages.map((page) => page.placements.length)).toEqual([9, 9, 2]);
+    expect(pageCountFor(4, counts)).toBe(3);
+    expect(totalCopyCount(counts)).toBe(20);
+    const placements = pages.flatMap((page) => page.placements);
+    expect(placements.map((p) => p.cardIndex)).toEqual([
+      0, 0, 0, 0, 1, 2, 2, 2, 2,
+      2, 2, 3, 3, 3, 3, 3, 3, 3,
+      3, 3,
+    ]);
+    for (let cardIndex = 0; cardIndex < counts.length; cardIndex += 1) {
+      const copies = placements.filter((p) => p.cardIndex === cardIndex);
+      expect(copies.map((p) => p.copyIndex)).toEqual(Array.from({ length: counts[cardIndex] }, (_, i) => i + 1));
+    }
+  });
+
+  it("uses per-card counts together with a custom grid", () => {
+    const settings = { cardWidthMm: 46, cardHeightMm: 66, gapMm: 3 }; // 12 per page
+    const cards = Array.from({ length: 3 }, () => card471);
+    const counts = [1, 9, 3];
+    const pages = buildLayout(cards, counts, settings);
+    expect(pages.map((page) => page.placements.length)).toEqual([12, 1]);
+    expect(pageCountFor(3, counts, settings)).toBe(2);
+    expect(pages[1].placements[0]).toMatchObject({ cardIndex: 2, copyIndex: 3, slotIndex: 0 });
+  });
+
+  it("rejects missing, non-integer or out-of-range per-card counts", () => {
+    const cards = Array.from({ length: 2 }, () => card471);
+    expect(() => buildLayout(cards, [1])).toThrow(/数量必须与卡图数量一致/);
+    expect(() => buildLayout(cards, [1, 0])).toThrow(/1–9/);
+    expect(() => buildLayout(cards, [1, 10])).toThrow(/1–9/);
+    expect(() => buildLayout(cards, [1, 2.5])).toThrow(/1–9/);
+    expect(() => buildLayout(cards, [1, Number.NaN])).toThrow(/1–9/);
+    expect(() => pageCountFor(2, [1, 10])).toThrow(/1–9/);
+    expect(totalCopyCount(4)).toBe(4);
+    expect(totalCopyCount([2, 5, 1])).toBe(8);
+    expect(makeOutputBaseName(4, 18, 3)).toBe("卡图打印_A4_4款_18张_3页");
   });
 });

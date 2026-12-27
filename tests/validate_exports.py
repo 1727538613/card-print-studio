@@ -44,6 +44,12 @@ CASES = [
         "card_size_mm": [46, 66],
         "gap_mm": 3,
     },
+    {
+        "name": "per-card-copies",
+        "pages": [9, 9, 2],
+        "copies_per_image": [4, 9, 6, 1],
+        "unique_images": 4,
+    },
 ]
 
 
@@ -101,6 +107,9 @@ def check_case(directory: Path, case: dict) -> dict:
     assert docx_path.is_file() and pdf_path.is_file(), f"missing exported {name}"
     expected_counts = case["pages"]
     total = sum(expected_counts)
+    copies_per_image = case.get("copies_per_image", [case.get("copies", 4)] * case["unique_images"])
+    assert len(copies_per_image) == case["unique_images"]
+    assert sum(copies_per_image) == total
     card_width, card_height = case.get("card_size_mm", (63, 88))
     gap = case.get("gap_mm", 4)
     usable_width = PAGE_MM[0] - 2 * SAFE_MARGIN_MM[0]
@@ -180,9 +189,9 @@ def check_case(directory: Path, case: dict) -> dict:
                     assert not (ox > 0.001 and oy > 0.001)
             docx_pages.append(page_boxes)
         assert len(set(docpr_ids)) == total
-        assert set(uses.values()) == {case["copies"]}, uses
+        assert sorted(uses.values()) == sorted(copies_per_image), uses
         hits["docxUniqueImages"] = len(media)
-        hits["docxCopiesPerImage"] = case["copies"]
+        hits["docxCopiesPerImage"] = copies_per_image if "copies_per_image" in case else case["copies"]
         hits["docxDrawingIdsUnique"] = True
 
     pdf = PdfReader(str(pdf_path))

@@ -70,6 +70,8 @@ interface PrintRow {
   name: string;
   size: number;
   format: InputFormat;
+  /** How many times this card is placed in the print run (1–9). */
+  copies: number;
   previewUrl: string;
   status: RowStatus;
   error?: string;
@@ -90,7 +92,6 @@ interface Outputs {
   docx: DownloadFile;
   pdf: DownloadFile;
   validCount: number;
-  copies: number;
   placements: number;
   pages: number;
 }
@@ -193,7 +194,7 @@ function OutputPanel({
         <span className="success-mark"><IconCheck size={17} /></span>
         <div>
           <strong>打印稿已准备好</strong>
-          <p>{outputs.validCount} 款 × {outputs.copies} 份 · 共 {outputs.placements} 张 · {outputs.pages} 页</p>
+          <p>{outputs.validCount} 款 · 共 {outputs.placements} 张 · {outputs.pages} 页</p>
         </div>
       </div>
       {failedCount > 0 && (
@@ -218,7 +219,7 @@ function OutputPanel({
 
 function App() {
   const [rows, setRows] = useState<PrintRow[]>([]);
-  const [copies, setCopies] = useState<number>(COPIES.defaultValue);
+  const [bulkCopies, setBulkCopies] = useState<number>(COPIES.defaultValue);
   const [sizeOption, setSizeOption] = useState<CardSizeOption>("standard");
   const [layoutSettings, setLayoutSettings] = useState<LayoutSettings>({ ...DEFAULT_LAYOUT_SETTINGS });
   const [customWidthInput, setCustomWidthInput] = useState(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.cardWidthMm));
@@ -325,6 +326,7 @@ function App() {
               name: candidate.name,
               size: candidate.size,
               format,
+              copies: bulkCopies,
               previewUrl: trackUrl(URL.createObjectURL(candidate.file)),
               status: "pending",
             });
@@ -387,7 +389,7 @@ function App() {
     setRunComplete(false);
     setOperationError(null);
     setPreviewPage(0);
-    setCopies(COPIES.defaultValue);
+    setBulkCopies(COPIES.defaultValue);
     setSizeOption("standard");
     setLayoutSettings({ ...DEFAULT_LAYOUT_SETTINGS });
     setCustomWidthInput(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.cardWidthMm));
@@ -395,11 +397,35 @@ function App() {
     setGapInput(formatMillimetres(DEFAULT_LAYOUT_SETTINGS.gapMm));
   }
 
-  function changeCopies(next: number) {
+  function setEveryRowCopies(value: number) {
+    if (rows.length === 0 || rows.every((row) => row.copies === value)) return;
+    setRows(rows.map((row) => ({ ...row, copies: value })));
+    invalidateOutputs();
+    setPreviewPage(0);
+  }
+
+  function changeBulkCopies(next: number) {
     if (isProcessing) return;
     const value = clampCopies(next);
-    if (value === copies) return;
-    setCopies(value);
+    if (value === bulkCopies) return;
+    setBulkCopies(value);
+    // This is the quick "set all" action. Individual rows remain adjustable
+    // afterwards, and the explicit apply button can re-apply this same value.
+    setEveryRowCopies(value);
+  }
+
+  function applyBulkCopies() {
+    if (isProcessing) return;
+    setEveryRowCopies(bulkCopies);
+  }
+
+  function changeRowCopies(id: string, next: number) {
+    if (isProcessing) return;
+    const row = rows.find((item) => item.id === id);
+    if (!row) return;
+    const value = clampCopies(next);
+    if (row.copies === value) return;
+    setRows(rows.map((item) => (item.id === id ? { ...item, copies: value } : item)));
     invalidateOutputs();
     setPreviewPage(0);
   }
@@ -499,31 +525,32 @@ function App() {
         await nextFrame();
       }
 
-      const successful = working.flatMap((row) => (row.result ? [row.result.card] : []));
+      const successfulRows = working.filter((row) => row.result !== undefined);
+      const successful = successfulRows.flatMap((row) => (row.result ? [row.result.card] : []));
       if (successful.length === 0) {
         setProgress(null);
         setRunComplete(true);
         return;
       }
+      const copyCounts = successfulRows.map((row) => row.copies);
 
       setProgress({ phase: "docx" });
       await nextFrame();
-      const docx = await generateDocx(successful, copies, layoutSettings);
+      const docx = await generateDocx(successful, copyCounts, layoutSettings);
       if (op !== operationId.current) return;
       setProgress({ phase: "pdf" });
       await nextFrame();
-      const pdf = await generatePdf(successful, copies, layoutSettings);
+      const pdf = await generatePdf(successful, copyCounts, layoutSettings);
       if (op !== operationId.current) return;
       if (docx.pageCount !== pdf.pageCount) throw new Error("exporter page count mismatch");
 
       const pages = docx.pageCount;
-      const placements = successful.length * copies;
-      const baseName = makeOutputBaseName(successful.length, copies, pages);
+      const placements = copyCounts.reduce((sum, count) => sum + count, 0);
+      const baseName = makeOutputBaseName(successful.length, placements, pages);
       const nextOutputs: Outputs = {
         docx: { url: trackUrl(URL.createObjectURL(docx.blob)), name: `${baseName}.docx`, size: docx.blob.size },
         pdf: { url: trackUrl(URL.createObjectURL(pdf.blob)), name: `${baseName}.pdf`, size: pdf.blob.size },
         validCount: successful.length,
-        copies,
         placements,
         pages,
       };
@@ -558,8 +585,9 @@ function App() {
     const dimensions = validRows.map((row) =>
       row.result ? { width: row.result.card.width, height: row.result.card.height } : { width: 471, height: 656 },
     );
-    return buildLayout(dimensions, copies, layoutSettings);
-  }, [validRows, copies, layoutSettings]);
+    return buildLayout(dimensions, validRows.map((row) => row.copies), layoutSettings);
+  }, [validRows, layoutSettings]);
+  const totalCopies = validRows.reduce((sum, row) => sum + row.copies, 0);
   const currentPreviewPage = Math.min(previewPage, Math.max(previewLayout.length - 1, 0));
   const previewPlacements = previewLayout[currentPreviewPage]?.placements ?? [];
   const placementBySlot = new Map(previewPlacements.map((placement) => [placement.slotIndex, placement]));
@@ -719,6 +747,32 @@ function App() {
                             {row.result && ` · ${row.result.card.width}×${row.result.card.height} px`}
                           </span>
                         </div>
+                        {row.status !== "failed" && (
+                          <div className="row-copies">
+                            <span className="row-copies-label">打印份数</span>
+                            <div className="mini-stepper" role="group" aria-label={`${row.name} 打印份数`}>
+                              <button
+                                type="button"
+                                onClick={() => changeRowCopies(row.id, row.copies - 1)}
+                                disabled={isProcessing || row.copies <= COPIES.min}
+                                aria-label={`减少 ${row.name} 的份数`}
+                              >
+                                <IconMinus size={15} />
+                              </button>
+                              <output className="mini-stepper-value" aria-live="polite" aria-label={`${row.name} 打印 ${row.copies} 份`}>
+                                <strong>{row.copies}</strong><span>份</span>
+                              </output>
+                              <button
+                                type="button"
+                                onClick={() => changeRowCopies(row.id, row.copies + 1)}
+                                disabled={isProcessing || row.copies >= COPIES.max}
+                                aria-label={`增加 ${row.name} 的份数`}
+                              >
+                                <IconPlus size={15} />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         {row.status === "failed" && row.error && <p className="row-error">{row.error}</p>}
                       </div>
                     </li>
@@ -729,28 +783,38 @@ function App() {
 
             <section className="settings" aria-labelledby="copies-title">
               <div className="settings-copy">
-                <h2 id="copies-title">每款份数</h2>
-                <p>整批统一份数，自动分页。</p>
+                <h2 id="copies-title">统一设置份数</h2>
+                <p>先把全部卡设为同一份数，再按需单独改。</p>
               </div>
-              <div className="stepper" role="group" aria-label="每款份数">
+              <div className="bulk-controls">
+                <div className="stepper" role="group" aria-label="统一设置的份数">
+                  <button
+                    type="button"
+                    onClick={() => changeBulkCopies(bulkCopies - 1)}
+                    disabled={isProcessing || bulkCopies <= COPIES.min}
+                    aria-label="减少统一份数"
+                  >
+                    <IconMinus size={22} />
+                  </button>
+                  <output className="stepper-value" aria-live="polite" aria-label={`统一设为 ${bulkCopies} 份`}>
+                    <strong>{bulkCopies}</strong><span>份</span>
+                  </output>
+                  <button
+                    type="button"
+                    onClick={() => changeBulkCopies(bulkCopies + 1)}
+                    disabled={isProcessing || bulkCopies >= COPIES.max}
+                    aria-label="增加统一份数"
+                  >
+                    <IconPlus size={22} />
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => changeCopies(copies - 1)}
-                  disabled={isProcessing || copies <= COPIES.min}
-                  aria-label="减少份数"
+                  className="bulk-apply"
+                  onClick={applyBulkCopies}
+                  disabled={isProcessing || rows.length === 0}
                 >
-                  <IconMinus size={22} />
-                </button>
-                <output className="stepper-value" aria-live="polite" aria-label={`每款 ${copies} 份`}>
-                  <strong>{copies}</strong><span>份</span>
-                </output>
-                <button
-                  type="button"
-                  onClick={() => changeCopies(copies + 1)}
-                  disabled={isProcessing || copies >= COPIES.max}
-                  aria-label="增加份数"
-                >
-                  <IconPlus size={22} />
+                  应用到全部
                 </button>
               </div>
             </section>
@@ -883,8 +947,8 @@ function App() {
                   : !agreed
                   ? "勾选上方确认后即可生成。"
                   : outputs
-                    ? `已排好 ${outputs.pages} 页；增删图片、改份数或布局后需重新生成。`
-                    : `当前 ${validRows.length} 款 × ${copies} 份 = ${validRows.length * copies} 张，将排成 ${Math.max(previewLayout.length, 0)} 页。`}
+                    ? `已排好 ${outputs.pages} 页；增删图片、改单张份数或布局后需重新生成。`
+                    : `当前 ${validRows.length} 款，共 ${totalCopies} 张，将排成 ${Math.max(previewLayout.length, 0)} 页。`}
               </p>
             )}
           </section>
@@ -920,7 +984,7 @@ function App() {
 
             <div className="metrics">
               <div><span>卡图款数</span><strong>{validRows.length}</strong></div>
-              <div><span>每款份数</span><strong>{copies}</strong></div>
+              <div><span>总打印张数</span><strong>{totalCopies}</strong></div>
               <div><span>预计页数</span><strong>{previewLayout.length || "—"}</strong></div>
             </div>
 
@@ -1049,7 +1113,7 @@ function App() {
       </section>
 
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.6.0</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.7.0</span>
         <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>仅作个人合法打印</span>
       </footer>
 
