@@ -235,6 +235,80 @@ describe("portrait screenshot card finder", () => {
     expect(findCenteredFramedScreenshotCard(image)?.box).toEqual(outer);
   }, 15_000);
 
+  it("keeps a full-width card with a dark border instead of rejecting dark side strips", () => {
+    const width = 480;
+    const height = 900;
+    const outer = { x: 0, y: 104, width, height: 700 };
+    const frame = 15;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const t = y / (height - 1);
+        let r = 228 - t * 34;
+        let g = 224 - t * 12;
+        let b = 203 + t * 22;
+        const inside = x >= outer.x && x < outer.x + outer.width && y >= outer.y && y < outer.y + outer.height;
+        if (inside) {
+          const nearEdge = x < frame || x >= width - frame || y < outer.y + frame || y >= outer.y + outer.height - frame;
+          if (nearEdge) {
+            r = 18; g = 12; b = 12;
+          } else {
+            const cell = (Math.floor(x / 18) + Math.floor(y / 23)) % 2;
+            r = cell === 0 ? 235 - (x % 27) : 37 + (y % 31);
+            g = cell === 0 ? 205 - (y % 29) : 92 + (x % 23);
+            b = cell === 0 ? 85 : 174 - (y % 37);
+          }
+        }
+        setPixel(rgba, width, x, y, r, g, b);
+      }
+    }
+    const image = { width, height, data: rgba };
+    // The sides are black card border, not bright background. A true
+    // full-width edge is still visible at top/bottom on both side margins.
+    expect(findEdgeSpanningScreenshotCard(image)?.box).toEqual(outer);
+    expect(findPortraitScreenshotCard(image)?.box).toEqual(outer);
+  }, 15_000);
+
+  it("rejects stacked bright UI rows whose outer rectangle imitates a card", () => {
+    const width = 360;
+    const height = 640;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    const rowColors = [[49, 82, 118], [105, 72, 118], [48, 114, 111], [143, 110, 65], [80, 64, 112]];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const t = y / height;
+        setPixel(rgba, width, x, y, 9 + t * 21, 13 + t * 11, 24 + t * 26);
+      }
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const top = 40 + i * 92;
+      for (let y = top; y < top + 69; y += 1) {
+        for (let x = 19; x < 341; x += 1) {
+          const color = rowColors[i];
+          let r = color[0], g = color[1], b = color[2];
+          const dx = x - 52, dy = y - (top + 34);
+          if (dx * dx + dy * dy < 21 * 21) { r = 226; g = 193; b = 139; }
+          if (x >= 88 && x < 320 && y >= top + 17 && y < top + 29) { r = 224; g = 210; b = 190; }
+          if (x >= 88 && x < 270 && y >= top + 40 && y < top + 46) { r = 225; g = 190; b = 157; }
+          setPixel(rgba, width, x, y, r, g, b);
+        }
+      }
+    }
+    // Five filled rounded rows have strong top/bottom lines and bright side
+    // bands. The gaps leave only ~78% side-edge coverage: not one rectangle.
+    expect(findCenteredFramedScreenshotCard({ width, height, data: rgba })).toBeNull();
+    expect(findPortraitScreenshotCard({ width, height, data: rgba })).toBeNull();
+  }, 15_000);
+
+  it("centered-frame fallback rejects the union of overlapping cards", () => {
+    const image = syntheticScreenshot(480, 800, [
+      { x: 70, y: 130, width: 230, height: 325 },
+      { x: 240, y: 200, width: 230, height: 325 },
+      { x: 40, y: 430, width: 230, height: 325 },
+    ]);
+    expect(findCenteredFramedScreenshotCard(image)).toBeNull();
+  }, 15_000);
+
   it("snaps a rounded screenshot box to the exact original border pixels", () => {
     const width = 600;
     const height = 900;
