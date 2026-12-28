@@ -76,6 +76,11 @@ export const PORTRAIT_RULES = {
   refineGoodAspectTolerance: 0.005,
   /** A card on a soft outer glow has no sharp line; tighten at half-height. */
   softHaloMaxGradient: 24,
+  /** If the coarse boundary is this soft, snap inward to the first hard RGB edge. */
+  softHaloSnapBoundaryMax: 18,
+  softHaloSnapMinEdge: 18,
+  softHaloSnapMaxLuma: 12,
+  softHaloSnapRadiusFraction: 0.2,
   /**
    * A true full-width card has the same top/bottom transition at both side
    * margins. A central UI banner leaves the side margins unchanged.
@@ -489,6 +494,77 @@ export function tightenSoftHaloBoxToPixels(image: PortraitImage, approximate: Po
   const right = approximate.x + approximate.width;
   const bottom = approximate.y + approximate.height;
   const profiles = sideProfiles(luminance, width, height, approximate);
+  // A colour-model component can include an antialiased shadow or coloured
+  // halo whose outer boundary is almost flat. In that case the true card edge
+  // is a much sharper RGB step *inside* the coarse box. Luma alone can miss
+  // it when brightness is similar (dark shadow over a dark border), so use
+  // the mean colour-vector step along the straight part of each side.
+  let hasTransparency = false;
+  for (let pixel = 3; pixel < image.data.length; pixel += 4) {
+    if (image.data[pixel] < 250) { hasTransparency = true; break; }
+  }
+  // Transparent official renders (e.g. Hearthstone's ornate silhouettes) are
+  // already cut out by alpha; keep the existing alpha-silhouette path.
+  if (!hasTransparency) {
+    const marginX = Math.max(4, Math.round(approximate.width * 0.06));
+    const marginY = Math.max(4, Math.round(approximate.height * 0.06));
+    const rgbEdge = (side: "left" | "right" | "top" | "bottom", boundary: number): number => {
+      let dr = 0, dg = 0, db = 0, count = 0;
+      if (side === "top" || side === "bottom") {
+        if (boundary <= 0 || boundary >= height) return 0;
+        for (let x = approximate.x + marginX; x < right - marginX; x += 1) {
+          const a = (boundary * width + x) * 4;
+          const b = ((boundary - 1) * width + x) * 4;
+          dr += image.data[a] - image.data[b];
+          dg += image.data[a + 1] - image.data[b + 1];
+          db += image.data[a + 2] - image.data[b + 2];
+          count += 1;
+        }
+      } else {
+        if (boundary <= 0 || boundary >= width) return 0;
+        for (let y = approximate.y + marginY; y < bottom - marginY; y += 1) {
+          const a = (y * width + boundary) * 4;
+          const b = (y * width + boundary - 1) * 4;
+          dr += image.data[a] - image.data[b];
+          dg += image.data[a + 1] - image.data[b + 1];
+          db += image.data[a + 2] - image.data[b + 2];
+          count += 1;
+        }
+      }
+      return count > 0 ? Math.hypot(dr / count, dg / count, db / count) : 0;
+    };
+    const snap = (side: "left" | "right" | "top" | "bottom", current: number, radius: number, extent: number): number => {
+      // A rectangle that already touches the screenshot border has a real
+      // hard edge outside the pixel grid; never trim a full-bleed card to an
+      // inner decorative print frame.
+      if (current <= 0 || current >= extent) return current;
+      // Only a genuinely soft outer tail is eligible for an inward snap. A
+      // crisp luma border must be preserved even if browser/color-space
+      // rounding makes its small RGB vector change look borderline.
+      const lumaProfile = side === "top" || side === "bottom" ? profiles.horizontal : profiles.vertical;
+      if (lumaProfile[current] > PORTRAIT_RULES.softHaloSnapMaxLuma) return current;
+      if (rgbEdge(side, current) >= PORTRAIT_RULES.softHaloSnapBoundaryMax) return current;
+      const direction = side === "left" || side === "top" ? 1 : -1;
+      const steps = Math.max(1, Math.round((side === "left" || side === "right" ? approximate.width : approximate.height) * PORTRAIT_RULES.softHaloSnapRadiusFraction));
+      for (let step = 1; step <= Math.min(radius, steps); step += 1) {
+        const k = current + direction * step;
+        if (k <= 0 || k >= extent) break;
+        if (rgbEdge(side, k) >= PORTRAIT_RULES.softHaloSnapMinEdge) return k;
+      }
+      return current;
+    };
+    // `radius` bounds both directions; the larger radius covers taller cards.
+    const nextLeft = snap("left", approximate.x, approximate.width, width);
+    const nextRight = snap("right", right, approximate.width, width);
+    const nextTop = snap("top", approximate.y, approximate.height, height);
+    const nextBottom = snap("bottom", bottom, approximate.height, height);
+    if (nextLeft !== approximate.x || nextRight !== right || nextTop !== approximate.y || nextBottom !== bottom) {
+      const snapped = { x: nextLeft, y: nextTop, width: nextRight - nextLeft, height: nextBottom - nextTop };
+      const snappedAspect = snapped.width / snapped.height;
+      if (snapped.width >= 32 && snapped.height >= 32
+        && snappedAspect >= PORTRAIT_RULES.cardAspectMin && snappedAspect <= PORTRAIT_RULES.cardAspectMax) return snapped;
+    }
+  }
   // Detect softness only very near the candidate boundary. Background UI
   // ornaments further away can have sharp gradients but are not the card edge.
   const nearX = Math.max(8, Math.round(approximate.width * 0.035));

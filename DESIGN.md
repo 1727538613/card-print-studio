@@ -38,6 +38,12 @@
 - 检测规则来自公开多品类真实卡图的本地校准批次，不加载在线素材、不发送上传图、不增加运行时依赖或追踪。真实来源图和合成场景保存在工作区私有`training-corpus/2026-12-28-batch-01/`，不进入仓库或部署包。
 - 只把在明确标注场景可重复验证的规则变成通用阈值；不加入卡名、哈希、来源域名或特定样本坐标。3个仍不精确的困难例保留为已知限制，不用界面文案承诺“百分百自动裁准”。
 
+## 检测器校准（v0.9）
+
+- 本轮仍然不改任何界面。新增的只是软阴影/彩光边界的检测后处理：粗框边若很软，按RGB向量向卡内寻找第一道清晰台阶；不会移动锐利卡边、截图边缘或透明官方渲染的alpha轮廓。
+- 第二批更大的106原卡/86场景只存工作区`training-corpus/2026-12-28-batch-02/`，不入仓库或部署包。没有新增字体、颜色、按钮、加载状态或用户可见的“AI训练”宣传；“自动裁剪”仍是保守可解释启发式。
+- 新规则明显改善投影/光晕，但16个负例仍有3个重叠场景误采用，3个极端正例仍未裁，6个边界不精确；产品文案不承诺所有截图百分百成功。
+
 ## 不要再犯（用户审美纠正）
 
 - 不要奶油／仿古纸背景、光晕、纹理、渐变仪表盘、发光按钮或大阴影。
@@ -55,3 +61,4 @@
 - `artifacts/e2e-v050-layout/`：默认、间距10mm、自定义46×66mm/间距3mm 的手机与桌面截图；`custom-layout.docx/pdf` 实际导出与 `layout-validation.json`。完整产品/技术记录在工作区 `docs/design-document-v0.5.0.md`（私有文档，不随公开仓库提交）。
 - `artifacts/e2e-v070-copies/`：逐张份数4／9／6／1的手机列表、统一设置、生成状态截图与`per-card-copies.docx/pdf`；完整最新资料见工作区 `docs/design-document-v0.7.0.md`。
 - `artifacts/e2e-v080-calibration/`：v0.8最终构建的既有八场景与六组导出回归；新语料62张真实浏览器结果在工作区`training-corpus/2026-12-28-batch-01/review/browser-evaluation.json`，专业记录见`docs/crop-calibration-v080.md`与`docs/design-document-v0.8.0.md`。
+- `artifacts/e2e-v090-calibration/`：v0.9最终构建的八场景与六组导出回归；第二批106原卡+86场景的真实浏览器逐项结果在工作区`training-corpus/2026-12-28-batch-02/review/browser-evaluation.json`；专业记录`docs/crop-calibration-v090.md`与`docs/design-document-v0.9.0.md`。

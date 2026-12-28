@@ -397,6 +397,59 @@ describe("portrait screenshot card finder", () => {
       .toEqual({ x: 66, y: 96, width: 248, height: 344 });
   });
 
+  it("snaps a coloured shadow halo inward to the sharp RGB card edge", () => {
+    const width = 360;
+    const height = 500;
+    const actual = { x: 80, y: 100, width: 200, height: 280 };
+    const approximate = { x: 56, y: 76, width: 248, height: 328 };
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    const backdrop = [218, 205, 186];
+    const shadow = [50, 52, 60];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const insideApprox = x >= approximate.x && x < approximate.x + approximate.width && y >= approximate.y && y < approximate.y + approximate.height;
+        const insideActual = x >= actual.x && x < actual.x + actual.width && y >= actual.y && y < actual.y + actual.height;
+        let r = backdrop[0], g = backdrop[1], b = backdrop[2];
+        if (insideActual) {
+          const border = Math.min(x - actual.x, actual.x + actual.width - 1 - x, y - actual.y, actual.y + actual.height - 1 - y) < 7;
+          if (border) { r = 245; g = 209; b = 102; }
+          else {
+            const cell = (Math.floor(x / 19) + Math.floor(y / 21)) % 2;
+            r = cell ? 189 : 42; g = cell ? 83 : 131; b = cell ? 98 : 177;
+          }
+        } else if (insideApprox) {
+          // Soft dark drop-shadow ramp: boundary contrast is tiny near the coarse
+          // box and becomes much sharper at the opaque card's RGB edge inside.
+          const depth = Math.min(
+            x - approximate.x, approximate.x + approximate.width - 1 - x,
+            y - approximate.y, approximate.y + approximate.height - 1 - y,
+          );
+          const maxDepth = 24;
+          const t = Math.min(1, (depth + 1) / maxDepth);
+          r = Math.round(backdrop[0] + (shadow[0] - backdrop[0]) * t);
+          g = Math.round(backdrop[1] + (shadow[1] - backdrop[1]) * t);
+          b = Math.round(backdrop[2] + (shadow[2] - backdrop[2]) * t);
+        }
+        setPixel(rgba, width, x, y, r, g, b);
+      }
+    }
+    expect(tightenSoftHaloBoxToPixels({ width, height, data: rgba }, approximate)).toEqual(actual);
+  });
+
+  it("never trims a full-bleed box inward from the screenshot edge", () => {
+    const width = 240;
+    const height = 336;
+    const actual = { x: 0, y: 0, width, height };
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const cell = (Math.floor(x / 19) + Math.floor(y / 23)) % 2;
+        setPixel(rgba, width, x, y, cell ? 233 : 38, cell ? 179 : 118, cell ? 77 : 155);
+      }
+    }
+    expect(tightenSoftHaloBoxToPixels({ width, height, data: rgba }, actual)).toEqual(actual);
+  });
+
   it("rejects a flat coloured panel with card-like proportions", () => {
     const width = 420;
     const height = 760;
