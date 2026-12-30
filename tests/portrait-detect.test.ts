@@ -5,6 +5,7 @@ import {
   findCenteredFramedScreenshotCard,
   findEdgeSpanningScreenshotCard,
   findPortraitScreenshotCard,
+  hasSupportedCardOutline,
   tightenSoftHaloBoxToPixels,
 } from "../src/lib/portrait-detect";
 
@@ -307,6 +308,21 @@ describe("portrait screenshot card finder", () => {
       { x: 40, y: 430, width: 230, height: 325 },
     ]);
     expect(findCenteredFramedScreenshotCard(image)).toBeNull();
+  }, 15_000);
+
+  it("rejects a colour-mask mountain formed by overlapping cards, but keeps a clean card outline", () => {
+    const merged = syntheticScreenshot(480, 800, [
+      { x: 70, y: 130, width: 230, height: 325 },
+      { x: 240, y: 200, width: 230, height: 325 },
+      { x: 40, y: 430, width: 230, height: 325 },
+    ]);
+    const rough = findPortraitScreenshotCard(merged);
+    expect(rough).not.toBeNull();
+    expect(hasSupportedCardOutline(merged, rough!.box)).toBe(false);
+    const clean = syntheticScreenshot(480, 800, [{ x: 120, y: 180, width: 250, height: 350 }]);
+    const found = findPortraitScreenshotCard(clean);
+    expect(found).not.toBeNull();
+    expect(hasSupportedCardOutline(clean, found!.box)).toBe(true);
   }, 15_000);
 
   it("snaps a rounded screenshot box to the exact original border pixels", () => {

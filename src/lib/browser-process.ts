@@ -1,6 +1,6 @@
 import { detectCardCrop, isReadyCardSize, type CropBox } from "./detect";
 import { readBlobBytes } from "./blob-bytes";
-import { alignScreenshotBoxToPixels, tightenSoftHaloBoxToPixels } from "./portrait-detect";
+import { alignScreenshotBoxToPixels, hasSupportedCardOutline, tightenSoftHaloBoxToPixels } from "./portrait-detect";
 import {
   REJECTED_CARD_MESSAGE,
   type ExportImageType,
@@ -140,6 +140,7 @@ export async function processImageFile(
           const fullImage = { width: sourceWidth, height: sourceHeight, data: fullPixels.data };
           if (analysisScale < 1) box = alignScreenshotBoxToPixels(fullImage, box);
           box = tightenSoftHaloBoxToPixels(fullImage, box);
+          if (!hasSupportedCardOutline(fullImage, box)) return { ok: false, message: REJECTED_CARD_MESSAGE };
         } catch {
           // If a very large screenshot cannot be read at full resolution, the
           // validated analysis-size mapping above is still a safe crop.

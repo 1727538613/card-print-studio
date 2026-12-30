@@ -81,14 +81,16 @@ export const PORTRAIT_RULES = {
   softHaloSnapMinEdge: 18,
   softHaloSnapMaxLuma: 12,
   softHaloSnapRadiusFraction: 0.2,
+  /** A colour-mask silhouette must have reasonably continuous straight sides. */
+  edgeSupportMinStep: 3,
+  edgeSupportMinAverage: 0.8,
   /**
    * A true full-width card has the same top/bottom transition at both side
    * margins. A central UI banner leaves the side margins unchanged.
    */
   spanningMinSideEdge: 4,
-  spanningMinSideEdgeRatio: 0.2,
-  /** Rounded cards may have transparent corners at the outer side edge. */
-  spanningMinSideLuma: 30,
+  spanningMinSideEdgeRatio: 0.15,
+  /** Rounded corners still change the side pixels just inside vs outside. */
   spanningMinCornerContrast: 20,
   /** Rectangular bright-frame fallback for dense game screenshots. */
   framedPeakMinScore: 12,
@@ -396,6 +398,47 @@ function lumaPlane(image: PortraitImage): Float32Array {
     luminance[pixel] = 0.2126 * data[offset] + 0.7152 * data[offset + 1] + 0.0722 * data[offset + 2];
   }
   return luminance;
+}
+
+/**
+ * Final safety check for a colour-mask silhouette: one card has a mostly
+ * continuous straight outline on every side. The bounding box of several
+ * overlapping cards has real edges only along segments (where their different
+ * silhouettes happen to align), with gaps elsewhere. Transparent official
+ * renders keep their existing alpha-outline path and are not judged by this
+ * opaque-screenshot rule.
+ */
+export function hasSupportedCardOutline(image: PortraitImage, box: PortraitBox): boolean {
+  const { width, height, data } = image;
+  for (let pixel = 3; pixel < data.length; pixel += 4) {
+    if (data[pixel] < 250) return true;
+  }
+  if (box.width < 32 || box.height < 32) return false;
+  const luminance = lumaPlane(image);
+  const right = box.x + box.width;
+  const bottom = box.y + box.height;
+  const marginX = Math.max(4, Math.round(box.width * 0.08));
+  const marginY = Math.max(4, Math.round(box.height * 0.08));
+  if (right - marginX <= box.x + marginX || bottom - marginY <= box.y + marginY) return false;
+  const coverageAlong = (boundary: number, start: number, end: number, horizontal: boolean): number => {
+    let supported = 0;
+    let count = 0;
+    for (let t = start; t < end; t += 1) {
+      const step = horizontal
+        ? luminance[boundary * width + t] - luminance[(boundary - 1) * width + t]
+        : luminance[t * width + boundary] - luminance[t * width + boundary - 1];
+      if (Math.abs(step) >= PORTRAIT_RULES.edgeSupportMinStep) supported += 1;
+      count += 1;
+    }
+    return count > 0 ? supported / count : 1;
+  };
+  const sides = [
+    box.y <= 0 ? 1 : coverageAlong(box.y, box.x + marginX, right - marginX, true),
+    bottom >= height ? 1 : coverageAlong(bottom, box.x + marginX, right - marginX, true),
+    box.x <= 0 ? 1 : coverageAlong(box.x, box.y + marginY, bottom - marginY, false),
+    right >= width ? 1 : coverageAlong(right, box.y + marginY, bottom - marginY, false),
+  ];
+  return sides.reduce((sum, value) => sum + value, 0) / sides.length >= PORTRAIT_RULES.edgeSupportMinAverage;
 }
 
 /**
@@ -1188,46 +1231,30 @@ export function findEdgeSpanningScreenshotCard(image: PortraitImage): PortraitMa
         // Rounded official cards can have transparent top corners, so their
         // very first/last transition does not reach the outside columns.
         // Then the side strips just inside the transition still differ from
-        // the rows just outside it. Full-width title bars leave those same
-        // side strips unchanged, so merely being bright is not enough.
-        const sideStart = top + Math.round(boxHeight * 0.08);
-        const sideEnd = bottom - Math.round(boxHeight * 0.08);
-        if (sideEnd > sideStart) {
-          let leftLuma = 0;
-          let rightLuma = 0;
-          let sideCount = 0;
-          for (let y = sideStart; y < sideEnd; y += 1) {
+        // the rows just outside it, whatever their brightness. Full-width
+        // title/UI bars leave those same side strips unchanged.
+        const offset = Math.max(4, Math.round(boxHeight * 0.015));
+        const thickness = Math.max(2, Math.round(boxHeight * 0.006));
+        const sideRowsMean = (start: number, end: number): number | null => {
+          if (start < 0 || end > height || end <= start) return null;
+          let sum = 0;
+          let count = 0;
+          for (let y = start; y < end; y += 1) {
             for (let inset = 0; inset < sideBand; inset += 1) {
-              leftLuma += luminance[y * width + inset];
-              rightLuma += luminance[y * width + width - 1 - inset];
-              sideCount += 1;
+              sum += luminance[y * width + inset] + luminance[y * width + width - 1 - inset];
+              count += 1;
             }
           }
-          if (Math.min(leftLuma, rightLuma) / Math.max(1, sideCount) >= PORTRAIT_RULES.spanningMinSideLuma) {
-            const offset = Math.max(4, Math.round(boxHeight * 0.015));
-            const thickness = Math.max(2, Math.round(boxHeight * 0.006));
-            const sideRowsMean = (start: number, end: number): number | null => {
-              if (start < 0 || end > height || end <= start) return null;
-              let sum = 0;
-              let count = 0;
-              for (let y = start; y < end; y += 1) {
-                for (let inset = 0; inset < sideBand; inset += 1) {
-                  sum += luminance[y * width + inset] + luminance[y * width + width - 1 - inset];
-                  count += 1;
-                }
-              }
-              return sum / Math.max(1, count);
-            };
-            const topInside = sideRowsMean(top + offset, top + offset + thickness);
-            const topOutside = sideRowsMean(top - offset - thickness, top - offset);
-            const bottomInside = sideRowsMean(bottom - offset - thickness, bottom - offset);
-            const bottomOutside = sideRowsMean(bottom + offset, bottom + offset + thickness);
-            const cornerContrast = topInside !== null && topOutside !== null && bottomInside !== null && bottomOutside !== null
-              ? Math.min(Math.abs(topInside - topOutside), Math.abs(bottomInside - bottomOutside))
-              : 0;
-            sideEdgesAgree = cornerContrast >= PORTRAIT_RULES.spanningMinCornerContrast;
-          }
-        }
+          return sum / Math.max(1, count);
+        };
+        const topInside = sideRowsMean(top + offset, top + offset + thickness);
+        const topOutside = sideRowsMean(top - offset - thickness, top - offset);
+        const bottomInside = sideRowsMean(bottom - offset - thickness, bottom - offset);
+        const bottomOutside = sideRowsMean(bottom + offset, bottom + offset + thickness);
+        const cornerContrast = topInside !== null && topOutside !== null && bottomInside !== null && bottomOutside !== null
+          ? Math.min(Math.abs(topInside - topOutside), Math.abs(bottomInside - bottomOutside))
+          : 0;
+        sideEdgesAgree = cornerContrast >= PORTRAIT_RULES.spanningMinCornerContrast;
       }
       if (!sideEdgesAgree) continue;
       if (!interiorLooksLikeArtwork(image, { x: 0, y: top, width, height: boxHeight })) continue;

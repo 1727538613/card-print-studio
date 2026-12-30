@@ -44,6 +44,12 @@
 - 第二批更大的106原卡/86场景只存工作区`training-corpus/2026-12-28-batch-02/`，不入仓库或部署包。没有新增字体、颜色、按钮、加载状态或用户可见的“AI训练”宣传；“自动裁剪”仍是保守可解释启发式。
 - 新规则明显改善投影/光晕，但16个负例仍有3个重叠场景误采用，3个极端正例仍未裁，6个边界不精确；产品文案不承诺所有截图百分百成功。
 
+## 检测器校准（v0.10）
+
+- 不改界面。最终裁剪框增加轮廓连续性安全门：不透明截图的四边中段须有≥80%平均亮度台阶覆盖，平均覆盖不足的重叠卡合并轮廓直接拒绝；透明官方PNG仍走alpha轮廓，不参与此门。
+- 全宽边界相对强度从20%调到15%，圆角回退用边内/外行亮度差替代“必须亮色”。深色圆角卡也可全宽识别，界面与旧卡片行为不退化。
+- 第二轮真实Chrome：70正例采用67→68，尺寸完全一致61→62，16负例拒绝13→15；剩余失败详见`docs/crop-calibration-v010.md`。没有引入模型、在线请求或任何新UI文字。
+
 ## 不要再犯（用户审美纠正）
 
 - 不要奶油／仿古纸背景、光晕、纹理、渐变仪表盘、发光按钮或大阴影。
@@ -62,3 +68,4 @@
 - `artifacts/e2e-v070-copies/`：逐张份数4／9／6／1的手机列表、统一设置、生成状态截图与`per-card-copies.docx/pdf`；完整最新资料见工作区 `docs/design-document-v0.7.0.md`。
 - `artifacts/e2e-v080-calibration/`：v0.8最终构建的既有八场景与六组导出回归；新语料62张真实浏览器结果在工作区`training-corpus/2026-12-28-batch-01/review/browser-evaluation.json`，专业记录见`docs/crop-calibration-v080.md`与`docs/design-document-v0.8.0.md`。
 - `artifacts/e2e-v090-calibration/`：v0.9最终构建的八场景与六组导出回归；第二批106原卡+86场景的真实浏览器逐项结果在工作区`training-corpus/2026-12-28-batch-02/review/browser-evaluation.json`；专业记录`docs/crop-calibration-v090.md`与`docs/design-document-v0.9.0.md`。
+- `artifacts/e2e-v010-calibration/`：v0.10最终构建的八场景与六组导出回归；最终语料证据`training-corpus/2026-12-28-batch-02/review/browser-v010-scenes.json`及`browser-v010-raw.json`；专业记录`docs/crop-calibration-v010.md`与`docs/design-document-v0.10.0.md`。
