@@ -127,11 +127,11 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function collectBorderOffsets(width: number, height: number): number[] {
-  const thickness = Math.max(
+function collectBorderOffsets(width: number, height: number, maxThickness = Number.POSITIVE_INFINITY): number[] {
+  const thickness = Math.min(maxThickness, Math.max(
     PORTRAIT_RULES.borderMinPixels,
     Math.round(Math.min(width, height) * PORTRAIT_RULES.borderFraction),
-  );
+  ));
   const offsets: number[] = [];
   for (let y = 0; y < thickness; y += 1) {
     for (let x = 0; x < width; x += 1) offsets.push((y * width + x) * 4);
@@ -1271,11 +1271,10 @@ export function findEdgeSpanningScreenshotCard(image: PortraitImage): PortraitMa
  * The historical function name is kept because callers and saved diagnostics
  * already import it; the implementation is no longer portrait-only.
  */
-export function findPortraitScreenshotCard(image: PortraitImage): PortraitMatch | null {
+function findPortraitWithBorder(image: PortraitImage, border: readonly number[]): PortraitMatch | null {
   const { width, height, data } = image;
   if (width < PORTRAIT_RULES.minImageWidth || height < PORTRAIT_RULES.minImageHeight) return null;
   if (data.length < width * height * 4) return null;
-  const border = collectBorderOffsets(width, height);
   if (border.length < 64) return null;
   const winners: BoxCandidate[] = [];
   for (const seed of PORTRAIT_RULES.seeds) {
@@ -1324,4 +1323,25 @@ export function findPortraitScreenshotCard(image: PortraitImage): PortraitMatch 
     box: refinedBox,
     confidence: Math.round(representative.fill * 1000) / 10,
   };
+}
+
+/**
+ * Normal detection uses the documented border sample. Only if that yields no
+ * result at all, retry once with a very thin outer ring: a small card almost
+ * touching the screenshot side can contaminate the wider border sample with
+ * its own dark frame and teach the colour model that the card is background.
+ * The normal path is never changed by this retry, so its confident matches
+ * (including soft-shadow cases) keep exactly the established behaviour.
+ */
+export function findPortraitScreenshotCard(image: PortraitImage): PortraitMatch | null {
+  const { width, height, data } = image;
+  if (width < PORTRAIT_RULES.minImageWidth || height < PORTRAIT_RULES.minImageHeight) return null;
+  if (data.length < width * height * 4) return null;
+  const border = collectBorderOffsets(width, height);
+  if (border.length < 64) return null;
+  const normal = findPortraitWithBorder(image, border);
+  if (normal) return normal;
+  const thinOuterRing = collectBorderOffsets(width, height, 4);
+  if (thinOuterRing.length < 64 || thinOuterRing.length === border.length) return null;
+  return findPortraitWithBorder(image, thinOuterRing);
 }

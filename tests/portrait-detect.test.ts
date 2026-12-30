@@ -325,6 +325,12 @@ describe("portrait screenshot card finder", () => {
     expect(hasSupportedCardOutline(clean, found!.box)).toBe(true);
   }, 15_000);
 
+  it("recovers a small complete card near the side with the null-only clean-border retry", () => {
+    const expected = { x: 12, y: 345, width: 142, height: 198 };
+    const image = syntheticScreenshot(720, 1280, [expected]);
+    expect(findPortraitScreenshotCard(image)?.box).toEqual(expected);
+  }, 15_000);
+
   it("snaps a rounded screenshot box to the exact original border pixels", () => {
     const width = 600;
     const height = 900;
