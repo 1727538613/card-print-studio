@@ -47,6 +47,15 @@ import {
   type SourceImage,
 } from "./lib/spec";
 import { screenCandidates, type CandidateFile, type RejectedCandidate } from "./lib/validation";
+import {
+  cardsForImport,
+  deckCounts,
+  parseLocalDeck,
+  remoteDeckUrl,
+  type ImportCard,
+  type ParsedDeck,
+} from "./lib/deck-import";
+import { DeckRequestError, fetchDeckCardImage, fetchRemoteDeck } from "./lib/deck-service";
 import "./styles.css";
 
 const VIDEO_URL = "https://www.bilibili.com/video/BV1AeSEziE6E?vd_source=c8d718442e2dd0729075ec83c07e3a06";
@@ -95,6 +104,24 @@ interface Outputs {
   placements: number;
   pages: number;
 }
+
+type DeckCardState = "loading" | "ready" | "missing";
+interface DeckPreviewCard extends ImportCard {
+  status: DeckCardState;
+  previewUrl?: string;
+  bytes?: Uint8Array<ArrayBuffer>;
+  width?: number;
+  height?: number;
+  error?: string;
+}
+interface DeckPreview {
+  deck: ParsedDeck;
+  origin: string;
+  cards: DeckPreviewCard[];
+  loaded: number;
+}
+
+const SAMPLE_DECK = "#main\n89631139\n89631139\n89631139\n97268402\n97268402\n#extra\n11443677\n!side";
 
 type Progress =
   | { phase: "images"; current: number; total: number }
@@ -156,7 +183,7 @@ function TermsDialog({ open, onClose }: { open: boolean; onClose: () => void }) 
           </button>
         </div>
         <div className="terms-copy">
-          <p><strong>只在本机处理。</strong>你选的图片、裁出的卡图、生成的 Word 和 PDF 都在浏览器内完成，不上传到服务器，也不存入账号或图库。刷新、关闭或清空后，本次内容不再保留，请及时保存下载的文件。</p>
+          <p><strong>手动图片只在本机处理。</strong>你手动选择或拖入的图片、裁出的卡图、生成的 Word 和 PDF 都在浏览器内完成，不上传到服务器，也不存入账号或图库。只有主动使用“从游戏王卡组导入”时，卡组链接或卡号会经本站的 Netlify Function 联网读取卡表并从简中卡图 CDN 取图，不经过公共代理，也不上传你手动添加的图片。刷新、关闭或清空后，本次内容不再保留，请及时保存下载的文件。</p>
           <p><strong>仅用于合法用途。</strong>请只使用你本人有权使用的素材，仅用于个人合法打印；不要上传违法、侵权或涉及他人隐私的内容。</p>
           <p><strong>先看结果，再打印。</strong>标红的图片不会被采用，可能不会进入最终文件。自动裁剪支持完整、大致正放的官方宣传图，以及竖版或横版截图里一张完整、正放、与背景有明显区分的卡片。多张完整卡竞争、相邻残卡、遮挡、倾斜或太糊时会拒绝；拿不准请先在外面裁好，再用“已经裁好的卡图”上传。</p>
           <p><strong>成品由你保管。</strong>本工具不提供卡图库，不公开展示或分享素材。下载后的文件请勿用于侵权传播。</p>
@@ -236,12 +263,20 @@ function App() {
   const [rejected, setRejected] = useState<RejectedCandidate[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const [previewPage, setPreviewPage] = useState(0);
+  const [deckInput, setDeckInput] = useState("");
+  const [deckPreview, setDeckPreview] = useState<DeckPreview | null>(null);
+  const [deckBusy, setDeckBusy] = useState(false);
+  const [deckError, setDeckError] = useState<string | null>(null);
+  const [deckNotice, setDeckNotice] = useState<string | null>(null);
   const compactLayout = useCompactLayout();
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const deckFileRef = useRef<HTMLInputElement>(null);
   const mobileOutputRef = useRef<HTMLElement>(null);
   const inspectorRef = useRef<HTMLElement>(null);
   const trackedUrls = useRef(new Set<string>());
+  const deckPreviewUrls = useRef(new Set<string>());
+  const deckRun = useRef(0);
   const operationId = useRef(0);
 
   const trackUrl = (url: string) => {
@@ -258,9 +293,12 @@ function App() {
 
   useEffect(() => {
     const urls = trackedUrls.current;
+    const previews = deckPreviewUrls.current;
     return () => {
       for (const url of urls) URL.revokeObjectURL(url);
       urls.clear();
+      for (const url of previews) URL.revokeObjectURL(url);
+      previews.clear();
     };
   }, []);
 
@@ -286,7 +324,7 @@ function App() {
   }
 
   function openPicker() {
-    if (isProcessing || isReadingFiles) return;
+    if (isProcessing || isReadingFiles || deckBusy) return;
     inputRef.current?.click();
   }
 
@@ -360,7 +398,7 @@ function App() {
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDragActive(false);
-    if (isProcessing || isReadingFiles) return;
+    if (isProcessing || isReadingFiles || deckBusy) return;
     void addFiles(Array.from(event.dataTransfer.files));
   }
 
@@ -374,9 +412,155 @@ function App() {
     setRows((previous) => previous.filter((item) => item.id !== id));
   }
 
+  function releaseDeckPreviews() {
+    for (const url of deckPreviewUrls.current) URL.revokeObjectURL(url);
+    deckPreviewUrls.current.clear();
+  }
+
+  function discardDeckPreview() {
+    deckRun.current += 1;
+    releaseDeckPreviews();
+    setDeckPreview(null);
+    setDeckBusy(false);
+    setDeckError(null);
+  }
+
+  function deckOriginLabel(deck: ParsedDeck): string {
+    if (deck.source === "url") return `YGOPRODeck${deck.title ? ` · ${deck.title}` : ""}`;
+    if (deck.source === "ygo-da") return `YGO-DA 卡组链接${deck.title ? ` · ${deck.title}` : ""}`;
+    if (deck.source === "ydke") return "ydke:// 卡组码";
+    return "YDK 文件或文本";
+  }
+
+  async function loadDeck(sourceText = deckInput) {
+    if (isProcessing || deckBusy) return;
+    const text = sourceText.trim();
+    if (!text) {
+      setDeckError("请先粘贴卡图卡组链接、ydke 卡组码，或 YDK 文本。");
+      return;
+    }
+    const run = ++deckRun.current;
+    releaseDeckPreviews();
+    setDeckPreview(null);
+    setDeckError(null);
+    setDeckNotice(null);
+    setDeckBusy(true);
+    try {
+      const remote = remoteDeckUrl(text);
+      const deck = remote ? await fetchRemoteDeck(remote) : parseLocalDeck(text);
+      if (run !== deckRun.current) return;
+      const rows = cardsForImport(deck);
+      const cards: DeckPreviewCard[] = rows.map((row) => ({ ...row, status: "loading" as const }));
+      setDeckPreview({ deck, origin: deckOriginLabel(deck), cards, loaded: 0 });
+      let cursor = 0;
+      let completed = 0;
+      const worker = async () => {
+        while (true) {
+          const index = cursor;
+          cursor += 1;
+          if (index >= cards.length) return;
+          const card = cards[index];
+          let next: DeckPreviewCard;
+          try {
+            const image = await fetchDeckCardImage(card.code);
+            if (run !== deckRun.current) return;
+            const previewUrl = trackUrl(URL.createObjectURL(new Blob([image.bytes], { type: "image/jpeg" })));
+            trackedUrls.current.delete(previewUrl);
+            deckPreviewUrls.current.add(previewUrl);
+            next = { ...card, status: "ready", previewUrl, bytes: image.bytes, width: image.width, height: image.height };
+          } catch (error) {
+            next = { ...card, status: "missing", error: error instanceof Error ? error.message : "卡图读取失败" };
+          }
+          if (run !== deckRun.current) {
+            if (next.previewUrl) {
+              deckPreviewUrls.current.delete(next.previewUrl);
+              URL.revokeObjectURL(next.previewUrl);
+            }
+            return;
+          }
+          completed += 1;
+          setDeckPreview((previous) => previous ? {
+            ...previous,
+            loaded: completed,
+            cards: previous.cards.map((item) => item.key === card.key ? next : item),
+          } : previous);
+        }
+      };
+      await Promise.all([0, 1, 2].map(worker));
+    } catch (error) {
+      if (run === deckRun.current) {
+        const message = error instanceof DeckRequestError || error instanceof Error ? error.message : "解析卡组时出了点问题。";
+        setDeckError(message);
+        setDeckPreview(null);
+      }
+    } finally {
+      if (run === deckRun.current) setDeckBusy(false);
+    }
+  }
+
+  async function handleDeckFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (file.size > 512_000) {
+      setDeckError("这个 YDK 文件超过 500 KB，不像是普通卡组文件，请检查后重试。");
+      return;
+    }
+    try {
+      const text = await file.text();
+      setDeckInput(text);
+      await loadDeck(text);
+    } catch {
+      setDeckError("读取 YDK 文件时出了点问题，请重新选择文件。");
+    }
+  }
+
+  function addDeckToRows() {
+    if (!deckPreview || deckBusy || isProcessing) return;
+    const ready = deckPreview.cards.filter((card) => card.status === "ready" && card.previewUrl && card.bytes);
+    if (ready.length === 0) return;
+    const additions: PrintRow[] = ready.map((card) => {
+      const previewUrl = card.previewUrl!;
+      if (deckPreviewUrls.current.delete(previewUrl)) trackedUrls.current.add(previewUrl);
+      const base = card.name ? `${card.name} · ${card.code}` : `卡号 ${card.code}`;
+      const name = `${base}.jpg`;
+      const id = newId();
+      return {
+        id,
+        file: new File([card.bytes!], name, { type: "image/jpeg" }),
+        name,
+        size: card.bytes!.byteLength,
+        format: "jpg",
+        copies: card.count,
+        previewUrl,
+        status: "ready",
+        result: {
+          kind: "ready",
+          card: {
+            id, name, width: card.width!, height: card.height!, type: "jpg",
+            data: card.bytes!, sourceFormat: "jpg", wasCropped: false,
+          },
+          previewUrl,
+          sourceWidth: card.width!,
+          sourceHeight: card.height!,
+        },
+      };
+    });
+    invalidateOutputs();
+    setRows((previous) => [...previous, ...additions]);
+    setPreviewPage(0);
+    setDeckNotice(`已从「${deckPreview.origin}」加入 ${additions.length} 款卡图，份数沿用卡组数量。`);
+    setDeckPreview(null);
+    setDeckInput("");
+    setDeckError(null);
+  }
+
   function resetAll() {
     if (isProcessing) return;
     operationId.current += 1;
+    discardDeckPreview();
+    setDeckInput("");
+    setDeckNotice(null);
     invalidateOutputs();
     for (const row of rows) {
       releaseUrl(row.previewUrl);
@@ -476,7 +660,7 @@ function App() {
   }
 
   async function handleGenerate() {
-    if (isProcessing || rows.length === 0 || !agreed) return;
+    if (isProcessing || deckBusy || rows.length === 0 || !agreed) return;
     const op = ++operationId.current;
     if (outputs) {
       releaseOutputUrls(outputs);
@@ -618,7 +802,7 @@ function App() {
           </span>
           <span className="brand-name">卡图打印助手</span>
           <span className="brand-maker">by at</span>
-          <span className="brand-version">A4 · 本地版</span>
+<span className="brand-version">A4 · 本地排版</span>
         </a>
         <button type="button" className="header-link" onClick={() => setShowTerms(true)}>
           <IconShield size={17} />
@@ -675,9 +859,139 @@ function App() {
                 <span>最多 {LIMITS.maxFiles} 张</span>
                 <span>单张 ≤ {formatBytes(LIMITS.maxFileBytes)}</span>
                 <span>整批 ≤ {formatBytes(LIMITS.maxBatchBytes)}</span>
-                <span>只在本机处理，不上传</span>
+                <span>手动添加的图片只在本机处理</span>
               </p>
             </div>
+
+            <section className="deck-import" aria-labelledby="deck-import-title">
+              <div className="deck-import-head">
+                <div>
+                  <h2 id="deck-import-title">从游戏王卡组导入</h2>
+                  <p>粘贴公开卡组链接、YDK 文本或 ydke 卡组码，自动查找简中卡图并加入排版。</p>
+                </div>
+                <span className="deck-network-chip">联网导入</span>
+              </div>
+              <textarea
+                className="deck-input"
+                aria-label="卡组链接或YDK内容"
+                value={deckInput}
+                onChange={(event) => { setDeckInput(event.target.value); setDeckError(null); setDeckNotice(null); }}
+                placeholder="粘贴 YGOPRODeck 卡组链接、ydke:// 卡组码，或 #main … YDK 文本"
+                rows={3}
+                spellCheck={false}
+                disabled={deckBusy || isProcessing}
+              />
+              <div className="deck-actions">
+                <button
+                  type="button"
+                  className="deck-primary"
+                  onClick={() => void loadDeck()}
+                  disabled={deckBusy || isProcessing || deckInput.trim() === ""}
+                >
+                  {deckBusy && !deckPreview ? "正在读取卡组…" : "解析卡组"}
+                </button>
+                <button
+                  type="button"
+                  className="deck-secondary"
+                  onClick={() => deckFileRef.current?.click()}
+                  disabled={deckBusy || isProcessing}
+                >
+                  上传 .ydk
+                </button>
+                <button
+                  type="button"
+                  className="deck-secondary"
+                  onClick={() => {
+                    setDeckInput(SAMPLE_DECK);
+                    setDeckError(null);
+                    setDeckNotice(null);
+                    void loadDeck(SAMPLE_DECK);
+                  }}
+                  disabled={deckBusy || isProcessing}
+                >
+                  示例卡组
+                </button>
+                <input
+                  ref={deckFileRef}
+                  type="file"
+                  className="visually-hidden"
+                  accept=".ydk,text/plain"
+                  onChange={(event) => void handleDeckFile(event)}
+                  aria-label="上传YDK文件"
+                  tabIndex={-1}
+                />
+              </div>
+              <p className="deck-privacy">联网导入只把卡组链接或卡号交给本站的 Netlify Function，再从简中卡图 CDN 取图；不经过公共代理，不上传手动添加的图片。</p>
+              {deckError && (
+                <div className="deck-message is-error" role="alert">
+                  <IconAlert size={17} /><span>{deckError}</span>
+                </div>
+              )}
+              {deckNotice && (
+                <div className="deck-message is-success" role="status">
+                  <IconCheck size={17} /><span>{deckNotice}</span>
+                </div>
+              )}
+              {deckPreview && (() => {
+                const counts = deckCounts(deckPreview.deck);
+                const readyCount = deckPreview.cards.filter((card) => card.status === "ready").length;
+                const missingCount = deckPreview.cards.filter((card) => card.status === "missing").length;
+                return (
+                  <div className="deck-preview" aria-label="卡组导入预览">
+                    <div className="deck-preview-head">
+                      <div>
+                        <strong>已解析「{deckPreview.origin}」</strong>
+                        <span>主卡组 {counts.main} 张 · 额外 {counts.extra} 张 · 副卡组 {counts.side} 张（默认不导入副卡组）</span>
+                      </div>
+                      <span className="deck-count-chip">主＋额外 {counts.distinct} 种</span>
+                    </div>
+                    {deckBusy && (
+                      <p className="deck-progress" role="status">正在获取简中卡图 {deckPreview.loaded} / {deckPreview.cards.length}…</p>
+                    )}
+                    <ul className="deck-card-list" aria-label="待导入卡片">
+                      {deckPreview.cards.map((card) => (
+                        <li key={card.key} className={`deck-card-item is-${card.status}`}>
+                          <div className="deck-card-thumb">
+                            {card.status === "ready" && card.previewUrl
+                              ? <img src={card.previewUrl} alt="" draggable={false} />
+                              : <span aria-hidden="true">{card.status === "loading" ? "…" : "?"}</span>}
+                          </div>
+                          <div className="deck-card-copy">
+                            <strong title={card.name || card.code}>{card.name || `卡号 ${card.code}`}</strong>
+                            <span>{card.code} · {card.section === "main" ? "主卡组" : "额外卡组"} · {card.count} 份</span>
+                            <small>
+                              {card.status === "loading" && "正在取简中卡图…"}
+                              {card.status === "ready" && "简中卡图已就绪"}
+                              {card.status === "missing" && (card.error || "简中卡图暂未找到")}
+                            </small>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    {missingCount > 0 && !deckBusy && (
+                      <p className="deck-missing-note">有 {missingCount} 款没有取得简中卡图，加入时会自动跳过；其余 {readyCount} 款仍可导入。</p>
+                    )}
+                    <div className="deck-preview-actions">
+                      <button
+                        type="button"
+                        className="deck-primary"
+                        onClick={addDeckToRows}
+                        disabled={deckBusy || isProcessing || readyCount === 0}
+                      >
+                        {deckBusy ? "正在取图…" : `加入可用的 ${readyCount} 款`}
+                      </button>
+                      <button
+                        type="button"
+                        className="deck-cancel"
+                        onClick={discardDeckPreview}
+                      >
+                        取消导入
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </section>
 
             {rejected.length > 0 && (
               <div className="notice notice-warning" role="alert">
@@ -956,7 +1270,7 @@ function App() {
           <aside className="inspector" ref={inspectorRef} aria-label="印前检查与下载">
             <div className="inspector-head">
               <div className="inspector-title">印前检查</div>
-              <span className="local-chip"><IconShield size={14} /> 仅本机</span>
+<span className="local-chip"><IconShield size={14} /> 手动图片不上传</span>
             </div>
 
             {progress && (
@@ -1113,7 +1427,7 @@ function App() {
       </section>
 
       <footer className="site-footer">
-        <span>卡图打印助手 <span className="dot">·</span> v0.10.0</span>
+        <span>卡图打印助手 <span className="dot">·</span> v0.11.0</span>
         <span><strong className="site-credit">网站制作者：at</strong><span className="dot">·</span>仅作个人合法打印</span>
       </footer>
 

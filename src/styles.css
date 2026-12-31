@@ -293,6 +293,51 @@ h1 { margin: 0; font-size: var(--text-title); line-height: 1.25; letter-spacing:
 .terms-confirm { width: 100%; min-height: 46px; margin-top: 7px; border: 0; border-radius: 8px; background: var(--ink); color: #fff; font-weight: 650; font-size: var(--text-body); transition: background 0.15s ease; }
 .terms-confirm:hover { background: #303d35; }
 
+.deck-import { margin-top: 14px; padding: 15px 16px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.deck-import-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.deck-import-head h2 { margin: 0; font-size: var(--text-heading); line-height: 1.35; letter-spacing: -0.02em; font-weight: 720; }
+.deck-import-head p { margin: 4px 0 0; color: var(--ink-soft); font-size: var(--text-small); line-height: 1.65; }
+.deck-network-chip { flex: none; margin-top: 1px; padding: 3px 8px; border: 1px solid #cbd9d1; border-radius: 6px; background: #edf5f0; color: var(--success); font-size: var(--text-small); line-height: 1.5; white-space: nowrap; }
+.deck-input { display: block; width: 100%; min-height: 76px; margin-top: 12px; padding: 10px 11px; resize: vertical; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-muted); color: var(--ink); font: inherit; font-size: var(--text-body); line-height: 1.55; overflow-wrap: anywhere; }
+.deck-input::placeholder { color: var(--ink-faint); }
+.deck-input:focus { outline: 2px solid var(--accent); outline-offset: 2px; border-color: var(--accent); }
+.deck-input:disabled { opacity: 0.65; }
+.deck-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.deck-primary, .deck-secondary, .deck-cancel { min-height: 42px; padding: 0 13px; border-radius: 8px; font-size: var(--text-small); font-weight: 650; line-height: 1.4; transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+.deck-primary { border: 1px solid var(--ink); background: var(--ink); color: #fff; }
+.deck-primary:hover:not(:disabled) { background: #303d35; }
+.deck-secondary { border: 1px solid var(--line-strong); background: var(--surface-muted); color: var(--ink); }
+.deck-secondary:hover:not(:disabled) { border-color: var(--ink-soft); background: #fff; }
+.deck-primary:disabled, .deck-secondary:disabled { opacity: 0.42; }
+.deck-privacy { margin: 10px 0 0; color: var(--ink-soft); font-size: var(--text-small); line-height: 1.65; }
+.deck-message { display: flex; align-items: flex-start; gap: 7px; margin-top: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: var(--text-small); line-height: 1.6; overflow-wrap: anywhere; }
+.deck-message svg { flex: none; margin-top: 1px; }
+.deck-message.is-error { border-color: #e5baa8; background: var(--danger-bg); color: #603e31; }
+.deck-message.is-success { border-color: #bcd5c6; background: var(--success-bg); color: var(--success); }
+.deck-preview { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.deck-preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.deck-preview-head strong { display: block; font-size: var(--text-body); line-height: 1.5; font-weight: 700; overflow-wrap: anywhere; }
+.deck-preview-head div > span { display: block; margin-top: 2px; color: var(--ink-soft); font-size: var(--text-small); line-height: 1.6; }
+.deck-count-chip { flex: none; padding: 3px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-deep); font-size: var(--text-small); line-height: 1.5; }
+.deck-progress { margin: 9px 0 0; color: var(--success); font-size: var(--text-small); line-height: 1.6; }
+.deck-card-list { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; max-height: 300px; margin: 10px 0 0; padding: 0 2px 0 0; overflow-y: auto; overscroll-behavior: contain; }
+.deck-card-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-muted); }
+.deck-card-item.is-loading { opacity: 0.72; }
+.deck-card-item.is-missing { border-color: #e5baa8; background: #fff8f3; }
+.deck-card-thumb { display: grid; place-items: center; flex: none; width: 36px; height: 52px; overflow: hidden; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink-faint); font-size: var(--text-body); }
+.deck-card-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.deck-card-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.deck-card-copy strong, .deck-card-copy span, .deck-card-copy small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-small); line-height: 1.55; }
+.deck-card-copy strong { color: var(--ink); font-weight: 700; }
+.deck-card-copy span { color: var(--ink-soft); }
+.deck-card-copy small { color: var(--success); }
+.deck-card-item.is-loading .deck-card-copy small { color: var(--ink-faint); }
+.deck-card-item.is-missing .deck-card-copy small { color: var(--danger); }
+.deck-missing-note { margin: 9px 0 0; color: var(--danger); font-size: var(--text-small); line-height: 1.65; }
+.deck-preview-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+.deck-cancel { min-height: 42px; border: 0; background: transparent; color: var(--ink-soft); }
+.deck-cancel:hover { color: var(--danger); }
+
 .visually-hidden { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; white-space: nowrap !important; border: 0 !important; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -323,6 +368,8 @@ h1 { margin: 0; font-size: var(--text-title); line-height: 1.25; letter-spacing:
   .upload-rules { justify-content: flex-start; gap: 4px 10px; padding: 0 14px 12px; font-size: 12px; }
   .upload-rules span + span::before { margin-right: 8px; }
   .dropzone.is-compact .dropzone-button { padding: 13px 14px 10px; gap: 11px; }
+  .deck-import { margin-top: 12px; padding: 13px 13px 14px; border-radius: 10px; }
+  .deck-card-list { max-height: 270px; }
   .tray { margin-top: 18px; }
   .file-list { max-height: min(62vh, 520px); }
   .settings { margin-top: 16px; padding: 14px 14px; border-radius: 10px; gap: 10px; }
