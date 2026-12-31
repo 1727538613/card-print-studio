@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+// @ts-expect-error -- Netlify bundles this plain ESM function directly; keep declaration files out of the functions folder.
 import deck, { parseDeckHtml } from "../netlify/functions/ygo-deck.mjs";
+// @ts-expect-error -- same for the image function.
 import image from "../netlify/functions/ygo-card-image.mjs";
 
 const fixture = `<!doctype html><html><head><title>Blue eyes - YGOPRODeck</title></head><body>
