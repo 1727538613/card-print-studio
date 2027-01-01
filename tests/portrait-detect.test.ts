@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { detectCardCrop, type CropBox, type RgbaImage } from "../src/lib/detect";
 import {
   alignScreenshotBoxToPixels,
+  findCenteredPosterCard,
   findCenteredFramedScreenshotCard,
   findEdgeSpanningScreenshotCard,
   findPortraitScreenshotCard,
@@ -329,6 +330,18 @@ describe("portrait screenshot card finder", () => {
     const expected = { x: 12, y: 345, width: 142, height: 198 };
     const image = syntheticScreenshot(720, 1280, [expected]);
     expect(findPortraitScreenshotCard(image)?.box).toEqual(expected);
+  }, 15_000);
+
+  it("finds one centered rounded card on a landscape promo poster using RGB-vector side evidence", () => {
+    const expected = { x: 382, y: 173, width: 514, height: 717 };
+    const image = syntheticScreenshot(1280, 1024, [expected]);
+    expect(findCenteredPosterCard(image)?.box).toEqual(expected);
+    const detected = detectCardCrop(image);
+    expect(detected.ok).toBe(true);
+    if (detected.ok) {
+      expect(detected.box).toEqual(expected);
+      expect(detected.kind).toBe("portrait-screenshot");
+    }
   }, 15_000);
 
   it("snaps a rounded screenshot box to the exact original border pixels", () => {

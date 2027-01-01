@@ -1,13 +1,14 @@
 import type { InputFormat } from "./spec";
-import { findPortraitScreenshotCard } from "./portrait-detect";
+import { findCenteredPosterCard, findPortraitScreenshotCard } from "./portrait-detect";
 
 /**
  * Card detection.
  *
  * Three input kinds are supported:
  *  1. Already card-shaped portrait images — used as a whole card, untouched.
- *  2. The upright, rounded card embedded in the publisher's promotional
- *     reveal layout used by the reference materials — automatically cropped.
+ *  2. The upright, rounded card embedded in a publisher's landscape promo —
+ *     the old fixed reveal template first, then a generic centered RGB-outline
+ *     fallback for other game publishers' colorful poster layouts.
  *  3. A complete, upright card at any position inside a portrait screenshot —
  *     found by the background-colour/component recognizer in portrait-detect.
  *
@@ -239,7 +240,11 @@ export function detectCardCrop(image: RgbaImage): DetectResult {
   const looksLikeOfficialPoster =
     width > height && Math.abs(aspect - IMAGE_RULES.posterAspect) <= IMAGE_RULES.posterAspectTolerance;
   if (width >= 640 && height >= 480 && looksLikeOfficialPoster) {
-    return detectOfficialTemplate(image);
+    const official = detectOfficialTemplate(image);
+    if (official.ok) return official;
+    const centered = findCenteredPosterCard(image);
+    if (centered) return { ok: true, box: centered.box, kind: "portrait-screenshot", confidence: centered.confidence };
+    return official;
   }
   const found = findPortraitScreenshotCard(image);
   if (found) {

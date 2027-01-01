@@ -108,6 +108,13 @@ export const PORTRAIT_RULES = {
   framedExpandBandDepth: 8,
   framedExpandMinContrast: 15,
   framedExpandMinSupportDepths: 5,
+  /** Centered rounded cards in landscape promos from other game publishers. */
+  posterRgbMinLineScore: 30,
+  posterRgbMinLineCoherence: 0.75,
+  posterRgbMinSideMagnitude: 20,
+  posterRgbMinSideCoherence: 0.72,
+  posterRgbMinLocalizationRatio: 2.5,
+  posterRgbCenterToleranceFraction: 0.08,
 } as const;
 
 interface BoxCandidate {
@@ -275,6 +282,183 @@ function interiorLooksLikeArtwork(
     }
   }
   return gradient / transitions >= PORTRAIT_RULES.minInteriorGradient;
+}
+
+/**
+ * Find one large, upright rounded card centered on a landscape promo poster.
+ * Luminance polarity is deliberately not assumed: many non-Yu-Gi-Oh promo
+ * layouts place a red/multicolour card on a bright teal graphic background, so
+ * one side can become brighter while another becomes darker. The silhouette
+ * is instead recognized by a coherent RGB-vector step on all four sides,
+ * confined to the card's own span (a decorative background stripe continues
+ * outside it and is rejected). Among valid nested outlines the outermost one
+ * wins, so inner artwork / metallic sub-frames cannot beat the full card.
+ */
+export function findCenteredPosterCard(image: PortraitImage): PortraitMatch | null {
+  const { width, height, data } = image;
+  if (width <= height || width < 640 || height < 480 || data.length < width * height * 4) return null;
+  const rowScore = new Float32Array(height);
+  const rowCoherence = new Float32Array(height);
+  const colScore = new Float32Array(width);
+  const colCoherence = new Float32Array(width);
+  const bandX0 = Math.round(width * 0.3);
+  const bandX1 = Math.round(width * 0.7);
+  const bandY0 = Math.round(height * 0.3);
+  const bandY1 = Math.round(height * 0.7);
+  if (bandX1 - bandX0 < 32 || bandY1 - bandY0 < 32) return null;
+  for (let y = 1; y < height; y += 1) {
+    let sr = 0; let sg = 0; let sb = 0; let absolute = 0;
+    for (let x = bandX0; x < bandX1; x += 1) {
+      const offset = (y * width + x) * 4;
+      const previous = offset - width * 4;
+      const dr = data[offset] - data[previous];
+      const dg = data[offset + 1] - data[previous + 1];
+      const db = data[offset + 2] - data[previous + 2];
+      sr += dr; sg += dg; sb += db;
+      absolute += Math.sqrt(dr * dr + dg * dg + db * db);
+    }
+    const count = bandX1 - bandX0;
+    const magnitude = Math.sqrt(sr * sr + sg * sg + sb * sb) / count;
+    const coherence = absolute > 0 ? Math.sqrt(sr * sr + sg * sg + sb * sb) / absolute : 0;
+    rowCoherence[y] = coherence;
+    rowScore[y] = magnitude * coherence;
+  }
+  for (let x = 1; x < width; x += 1) {
+    let sr = 0; let sg = 0; let sb = 0; let absolute = 0;
+    for (let y = bandY0; y < bandY1; y += 1) {
+      const offset = (y * width + x) * 4;
+      const previous = offset - 4;
+      const dr = data[offset] - data[previous];
+      const dg = data[offset + 1] - data[previous + 1];
+      const db = data[offset + 2] - data[previous + 2];
+      sr += dr; sg += dg; sb += db;
+      absolute += Math.sqrt(dr * dr + dg * dg + db * db);
+    }
+    const count = bandY1 - bandY0;
+    const magnitude = Math.sqrt(sr * sr + sg * sg + sb * sb) / count;
+    const coherence = absolute > 0 ? Math.sqrt(sr * sr + sg * sg + sb * sb) / absolute : 0;
+    colCoherence[x] = coherence;
+    colScore[x] = magnitude * coherence;
+  }
+  const peaksOf = (scores: Float32Array, coherence: Float32Array, limit: number): number[] => {
+    const peaks: number[] = [];
+    for (let index = 2; index < scores.length - 2; index += 1) {
+      const score = scores[index];
+      if (score < PORTRAIT_RULES.posterRgbMinLineScore || coherence[index] < PORTRAIT_RULES.posterRgbMinLineCoherence) continue;
+      let localMaximum = true;
+      for (let near = index - 2; near <= index + 2; near += 1) if (scores[near] > score) localMaximum = false;
+      if (localMaximum) peaks.push(index);
+    }
+    return peaks.sort((a, b) => scores[b] - scores[a]).slice(0, limit);
+  };
+  const rowPeaks = peaksOf(rowScore, rowCoherence, 24);
+  const colPeaks = peaksOf(colScore, colCoherence, 24);
+  if (rowPeaks.length < 2 || colPeaks.length < 2) return null;
+  interface SideEvidence { magnitude: number; coherence: number; absolute: number }
+  const horizontalSide = (boundary: number, start: number, end: number): SideEvidence => {
+    let sr = 0; let sg = 0; let sb = 0; let absolute = 0;
+    for (let x = start; x < end; x += 1) {
+      const inside = (boundary * width + x) * 4;
+      const outside = ((boundary - 1) * width + x) * 4;
+      const dr = data[inside] - data[outside];
+      const dg = data[inside + 1] - data[outside + 1];
+      const db = data[inside + 2] - data[outside + 2];
+      sr += dr; sg += dg; sb += db;
+      absolute += Math.sqrt(dr * dr + dg * dg + db * db);
+    }
+    const count = Math.max(1, end - start);
+    const magnitude = Math.sqrt(sr * sr + sg * sg + sb * sb) / count;
+    return { magnitude, coherence: absolute > 0 ? Math.sqrt(sr * sr + sg * sg + sb * sb) / absolute : 0, absolute: absolute / count };
+  };
+  const verticalSide = (boundary: number, start: number, end: number): SideEvidence => {
+    let sr = 0; let sg = 0; let sb = 0; let absolute = 0;
+    for (let y = start; y < end; y += 1) {
+      const inside = (y * width + boundary) * 4;
+      const outside = inside - 4;
+      const dr = data[inside] - data[outside];
+      const dg = data[inside + 1] - data[outside + 1];
+      const db = data[inside + 2] - data[outside + 2];
+      sr += dr; sg += dg; sb += db;
+      absolute += Math.sqrt(dr * dr + dg * dg + db * db);
+    }
+    const count = Math.max(1, end - start);
+    const magnitude = Math.sqrt(sr * sr + sg * sg + sb * sb) / count;
+    return { magnitude, coherence: absolute > 0 ? Math.sqrt(sr * sr + sg * sg + sb * sb) / absolute : 0, absolute: absolute / count };
+  };
+  /** Mean per-pixel RGB step just beyond both ends of the candidate side. */
+  const horizontalFlank = (boundary: number, cardStart: number, cardEnd: number): number => {
+    const reach = Math.round((cardEnd - cardStart) * 0.2);
+    const low = Math.max(Math.round(width * 0.03), cardStart - reach);
+    const high = Math.min(Math.round(width * 0.97), cardEnd + reach);
+    let total = 0; let count = 0;
+    for (let x = low; x < high; x += 1) {
+      if (x >= cardStart && x < cardEnd) continue;
+      const inside = (boundary * width + x) * 4;
+      const outside = ((boundary - 1) * width + x) * 4;
+      const dr = data[inside] - data[outside];
+      const dg = data[inside + 1] - data[outside + 1];
+      const db = data[inside + 2] - data[outside + 2];
+      total += Math.sqrt(dr * dr + dg * dg + db * db);
+      count += 1;
+    }
+    return count > 0 ? total / count : 0;
+  };
+  const verticalFlank = (boundary: number, cardStart: number, cardEnd: number): number => {
+    const reach = Math.round((cardEnd - cardStart) * 0.2);
+    const low = Math.max(Math.round(height * 0.03), cardStart - reach);
+    const high = Math.min(Math.round(height * 0.97), cardEnd + reach);
+    let total = 0; let count = 0;
+    for (let y = low; y < high; y += 1) {
+      if (y >= cardStart && y < cardEnd) continue;
+      const inside = (y * width + boundary) * 4;
+      const outside = inside - 4;
+      const dr = data[inside] - data[outside];
+      const dg = data[inside + 1] - data[outside + 1];
+      const db = data[inside + 2] - data[outside + 2];
+      total += Math.sqrt(dr * dr + dg * dg + db * db);
+      count += 1;
+    }
+    return count > 0 ? total / count : 0;
+  };
+  let best: { box: PortraitBox; area: number; score: number } | null = null;
+  for (const top of rowPeaks) {
+    for (const bottom of rowPeaks) {
+      const boxHeight = bottom - top;
+      if (bottom <= top || boxHeight < height * 0.4 || boxHeight > height * 0.9) continue;
+      for (const left of colPeaks) {
+        for (const right of colPeaks) {
+          const boxWidth = right - left;
+          if (right <= left || boxWidth < width * 0.25 || boxWidth > width * 0.85) continue;
+          const aspect = boxWidth / boxHeight;
+          if (aspect < PORTRAIT_RULES.cardAspectMin || aspect > PORTRAIT_RULES.cardAspectMax) continue;
+          if (Math.abs((left + right) / 2 - width / 2) > width * PORTRAIT_RULES.posterRgbCenterToleranceFraction) continue;
+          if (Math.abs((top + bottom) / 2 - height / 2) > height * PORTRAIT_RULES.posterRgbCenterToleranceFraction) continue;
+          const marginX = Math.max(4, Math.round(boxWidth * 0.08));
+          const marginY = Math.max(4, Math.round(boxHeight * 0.08));
+          const topSide = horizontalSide(top, left + marginX, right - marginX);
+          const bottomSide = horizontalSide(bottom, left + marginX, right - marginX);
+          const leftSide = verticalSide(left, top + marginY, bottom - marginY);
+          const rightSide = verticalSide(right, top + marginY, bottom - marginY);
+          const sides = [topSide, bottomSide, leftSide, rightSide];
+          if (sides.some((side) => side.magnitude < PORTRAIT_RULES.posterRgbMinSideMagnitude || side.coherence < PORTRAIT_RULES.posterRgbMinSideCoherence)) continue;
+          const flanks = [
+            horizontalFlank(top, left, right),
+            horizontalFlank(bottom, left, right),
+            verticalFlank(left, top, bottom),
+            verticalFlank(right, top, bottom),
+          ];
+          if (sides.some((side, index) => side.absolute < flanks[index] * PORTRAIT_RULES.posterRgbMinLocalizationRatio)) continue;
+          const box = { x: left, y: top, width: boxWidth, height: boxHeight };
+          if (!interiorLooksLikeArtwork(image, box)) continue;
+          const geometric = Math.pow(sides.reduce((product, side) => product * Math.max(side.magnitude, 1e-6), 1), 0.25);
+          const score = geometric / (1 + PORTRAIT_RULES.framedAspectPenalty * Math.abs(aspect - PORTRAIT_RULES.preferredAspect));
+          const area = boxWidth * boxHeight;
+          if (!best || area > best.area || (area === best.area && score > best.score)) best = { box, area, score };
+        }
+      }
+    }
+  }
+  return best ? { box: best.box, confidence: Math.round(best.score) } : null;
 }
 
 function candidateFromComponent(
