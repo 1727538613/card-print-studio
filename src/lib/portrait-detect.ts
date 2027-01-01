@@ -285,7 +285,8 @@ function interiorLooksLikeArtwork(
 }
 
 /**
- * Find one large, upright rounded card centered on a landscape promo poster.
+ * Find one large, upright rounded card centered on a landscape promo poster
+ * or a near-square decorated card canvas.
  * Luminance polarity is deliberately not assumed: many non-Yu-Gi-Oh promo
  * layouts place a red/multicolour card on a bright teal graphic background, so
  * one side can become brighter while another becomes darker. The silhouette
@@ -296,7 +297,7 @@ function interiorLooksLikeArtwork(
  */
 export function findCenteredPosterCard(image: PortraitImage): PortraitMatch | null {
   const { width, height, data } = image;
-  if (width <= height || width < 640 || height < 480 || data.length < width * height * 4) return null;
+  if (width < 640 || height < 480 || data.length < width * height * 4) return null;
   const rowScore = new Float32Array(height);
   const rowCoherence = new Float32Array(height);
   const colScore = new Float32Array(width);
@@ -424,7 +425,7 @@ export function findCenteredPosterCard(image: PortraitImage): PortraitMatch | nu
   for (const top of rowPeaks) {
     for (const bottom of rowPeaks) {
       const boxHeight = bottom - top;
-      if (bottom <= top || boxHeight < height * 0.4 || boxHeight > height * 0.9) continue;
+      if (bottom <= top || boxHeight < height * 0.4 || boxHeight > height * 0.97) continue;
       for (const left of colPeaks) {
         for (const right of colPeaks) {
           const boxWidth = right - left;

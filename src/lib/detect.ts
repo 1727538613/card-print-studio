@@ -248,6 +248,22 @@ export function detectCardCrop(image: RgbaImage): DetectResult {
   }
   const found = findPortraitScreenshotCard(image);
   if (found) {
+    // A near-square decorated canvas can have an inner high-contrast content
+    // box (precisely card-shaped) that the colour-mask / luma detectors accept
+    // before seeing the complete outer card. Retry the same validated RGB
+    // silhouette search used for promo posters and prefer it only when it
+    // contains the old box and recovers a meaningfully larger complete card.
+    if (width < height && width / height >= 0.8) {
+      const outer = findCenteredPosterCard(image);
+      const contains = outer
+        && outer.box.x <= found.box.x && outer.box.y <= found.box.y
+        && outer.box.x + outer.box.width >= found.box.x + found.box.width
+        && outer.box.y + outer.box.height >= found.box.y + found.box.height;
+      const areaGain = outer ? (outer.box.width * outer.box.height) / (found.box.width * found.box.height) : 1;
+      if (outer && contains && areaGain >= 1.03) {
+        return { ok: true, box: outer.box, kind: "portrait-screenshot", confidence: outer.confidence };
+      }
+    }
     return {
       ok: true,
       box: found.box,

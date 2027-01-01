@@ -344,6 +344,15 @@ describe("portrait screenshot card finder", () => {
     }
   }, 15_000);
 
+  it("recovers the complete outer card on a near-square decorated canvas", () => {
+    const expected = { x: 75, y: 38, width: 514, height: 717 };
+    const image = syntheticScreenshot(685, 780, [expected]);
+    expect(findCenteredPosterCard(image)?.box).toEqual(expected);
+    const detected = detectCardCrop(image);
+    expect(detected.ok).toBe(true);
+    if (detected.ok) expect(detected.box).toEqual(expected);
+  }, 15_000);
+
   it("snaps a rounded screenshot box to the exact original border pixels", () => {
     const width = 600;
     const height = 900;
